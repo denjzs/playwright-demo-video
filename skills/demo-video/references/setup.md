@@ -40,6 +40,9 @@ Put these in `.env.local` (read by the config, so no dotenv needed):
 | `DEMO_SLOWMO` | `3` | Slow-motion capture factor S. The run is recorded S times slower and `render-demo.sh` plays it back S times faster: Playwright's 25 fps recorder then gives 25*S real frames per output second. 3 gives 75 (written at 60). `1` turns it off (25 fps, frames repeat). The run takes S times longer; the test timeout scales with it |
 | `DEMO_FPS` | `60` | Output frame rate of `render-demo.sh` |
 | `DEMO_CURSOR` | `finger` | `finger` (pointing hand, tap = press + ripple at the fingertip), `arrow` or `dot`. The `cursor` option of `mountCursor` wins |
+| `DEMO_RAW_DIR` | `demo-out/raw` | Where Playwright writes the captures and `render-demo.sh` reads them. Every run empties it, so two agents recording in one checkout each set their own (e.g. `demo-out/raw-<name>`) |
+| `DEMO_ADDRESS_BAR` / `DEMO_ADDRESS_HOST` | on / the real host | Fake browser URL bar with the real path (`0` = off); the host it shows, e.g. `example.app`. See writing-demos.md, Story context |
+| `DEMO_ROLE_BADGE` / `DEMO_SCENE_CARDS` / `DEMO_SCAN_SCENE` | on | `setRole` badge, `sceneCard` title cards, `scanScene` QR scan (`0` = off: the helpers do nothing, a card still runs its `during`) |
 | `DEMO_DEBUG` | unset | `1` logs the caret camera's proof after each zoomed typing: browser scrolls undone and the largest page offset seen at paint (should be 0) |
 
 ## .gitignore

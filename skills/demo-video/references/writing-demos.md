@@ -6,7 +6,7 @@ From `e2e/demo/camera.ts` and `e2e/demo/timeline.ts`. Every `sel` is a CSS selec
 
 | Helper | Does | Note |
 |---|---|---|
-| `mountCursor(page, opts?)` | Draws the cursor, caption and spotlight layers, and starts slow-motion capture | Call first; nothing is visible without it. `opts`: `accent`, `font`, `root`, `captionPosition` (`auto` default: bottom at >= 900 CSS px wide, top on phones; `top`; `bottom`), `cursor` (`finger` \| `arrow` \| `dot`, default `DEMO_CURSOR` or `finger`). After a page load the next helper re-mounts the layers, and the cursor comes back where it was |
+| `mountCursor(page, opts?)` | Draws the cursor, caption, spotlight, address bar and badge layers, and starts slow-motion capture | Call first; nothing is visible without it. `opts`: `accent`, `font`, `root`, `captionPosition` (`auto` default: bottom at >= 900 CSS px wide, top on phones; `top`; `bottom`), `cursor` (`finger` \| `arrow` \| `dot`, default `DEMO_CURSOR` or `finger`), `addressBar`, `addressHost`, `roleBadge`, `sceneCards`, `scanScene` (defaults from the switches below). The layers survive a page load: an init script mounts them again before the first paint, with the cursor where it was |
 | `glideTo(page, sel)` | Eases the cursor to an element | Scrolls it into view first; moves on a slight arc, longer moves take longer |
 | `glideToPoint(page, x, y)` | Eases the cursor to a viewport point (CSS px; negative = from the right/bottom edge) | Parks the finger off the text the next zoom shows; the caption focus does not change |
 | `glideAndClick(page, sel, dwell = 350)` | Glides, rests on the target for `dwell` ms, taps, really clicks | |
@@ -19,6 +19,10 @@ From `e2e/demo/camera.ts` and `e2e/demo/timeline.ts`. Every `sel` is a CSS selec
 | `spotlight(page, sel)` | Rings the element and dims the rest | `null` clears it |
 | `beat(page, ms)` / `wait(page, ms)` | A held pause, in output time | Scales with `DEMO_SLOWMO`. Never use `page.waitForTimeout` in a spec |
 | `scrollPageTo(page, top, ms = 650)` | Smooth page scroll on the animation clock | Use it instead of `window.scrollTo({ behavior: 'smooth' })`, which does not slow down with slow-motion capture |
+| `sceneCard(page, card, { hold = 2000, during?, instant? })` | Full-screen title card `{ headline, sub?, kicker?, icon? }` (`phone` \| `desktop` \| `none`) in the accent colour and font | Fades in, holds `hold` ms (output time), fades out. `during` runs while it covers the screen (navigate, sign in, `setRole`); a card up at a navigation is mounted again before the next document paints, so the load never shows. `instant`: up at once (the opening card: `beat(page, 250)` then `cue` inside `during`, since `cue` keeps 0.4 s of wall time before its mark). Off with `DEMO_SCENE_CARDS=0` (then only `during` runs) |
+| `setRole(page, role, detail?)` | Role badge: a small dark pill, `Tenant · not logged in` | Stays up across navigations until the next call; `null` hides it. Sits in a free corner: never over the last glide/zoom target or the caption, fades out while no corner is free. Off with `DEMO_ROLE_BADGE=0` |
+| `scanScene(page, { image, link, qrBox?, surface?, hint?, label?, action? })` | A phone camera scanning a printed QR label: the label comes closer, the viewfinder locks on the code, a scan line sweeps, a chip shows `addressText(link)`, the finger taps it | Then `goto(link)` yourself. `prepareScan` (still view, mount it under the opening card) + `playScan` (motion and tap) when a card opens the video. Covers the address bar (it is the camera app). Off with `DEMO_SCAN_SCENE=0` |
+| `addressText(url, host?)` / `LAYER` / `features(page)` | The address bar text for a URL; the layer selectors (`LAYER.bar`, `.badge`, `.card`); which switches are on | Assert `expect(page.locator(LAYER.bar)).toHaveText(addressText(page.url(), HOST))` after each navigation |
 | `blockDevOverlays(page, extra?)` | Keeps react-grab, react-scan, Vercel toolbar, react-query devtools (and `extra` patterns) out of the video | Call before the first `goto`. Scripts get an empty module, so a dynamic `import()` resolves with no console error. Returns the blocked URLs |
 | `cue(name, t0)` / `cut(name, t0)` | Mark where the demo starts and ends | The render keeps only what's between them |
 | `shot(target, name)` | PNG straight into the media folder | For state, not motion |
@@ -47,6 +51,38 @@ These cost hours the first time.
 16. **Dates change between re-records.** Headless Chromium is `en-US` in the machine's zone. Pin `DEMO_LOCALE` / `DEMO_TIMEZONE` (`en-GB` gives 24 h, "30 Nov 2026, 11:49"; `en-MY` / `en-SG` give the same date with "am"). A date that stays US-style was formatted with the app's own language setting, not the browser locale: fix the app, not the demo. Assert the format in the spec.
 17. **A new tab is a second video.** Playwright records one file per page, so a PDF or link opened in a new tab is lost from the story. Render the file to an image (page 1 of a PDF) and show it in an overlay in the same page, as a fixed layer you can zoom.
 18. **Weak accessible names.** Real apps repeat names (every row checkbox "Select row", two "Search..." boxes) or leave icon buttons unnamed. Scope the locator to its row or region (`row.getByRole('button')`), pick `.first()`/`.last()` on purpose, and report the gap to the app's owners.
+19. **Viewers lose track of where they are.** A story that jumps between apps or people (a public form on a phone, then an admin app, then back) confuses viewers: Playwright records no browser chrome and nothing says who holds the device. Give every change of app or person a `sceneCard`, keep a `setRole` badge up, and leave the address bar on (it shows the real path). When the story starts from a printed QR code or link, show the scan (`scanScene`) before the page opens.
+20. **The page saves state too late on navigation.** Chromium starts the next document before the old one's `pagehide`/`unload` handlers run, so a value written there never arrives. The layers keep their state in `window.name` all the time (every 50 ms and before a card's `during`), and the init script reads it.
+
+## Story context: address bar, role badge, scene cards, scan
+
+Switches (env, default on; `0` turns one off; `mountCursor` options override them):
+
+| Env | Option | What |
+|---|---|---|
+| `DEMO_ADDRESS_BAR` | `addressBar` | A 40 px fake browser URL bar at the top with a lock and `addressText(location)`: host (or `DEMO_ADDRESS_HOST` / `addressHost`, e.g. `example.app`) + path, segments over 12 characters cut to 4 + `…` (tokens). It follows pushState navigations. The page is pushed down (`padding-top` on `<html>`), and the app's fixed/sticky layers at `top: 0` (headers, modal backdrops) get `top: 40px`, so nothing hides under it. Zooms, the caret camera, scroll-into-view and top captions keep below it |
+| `DEMO_ROLE_BADGE` | `roleBadge` | `setRole` badge |
+| `DEMO_SCENE_CARDS` | `sceneCards` | `sceneCard` cards |
+| `DEMO_SCAN_SCENE` | `scanScene` | `scanScene` |
+
+A story across apps:
+
+```ts
+await page.setContent('<body style="margin:0;background:#0B0D12"></body>'); // a page for the opening card and the scan
+await mountCursor(page, { accent, font, addressHost: 'example.app' });
+await sceneCard(page, { headline: 'On the customer’s phone', sub: 'Scans the QR sticker' }, {
+  instant: true,
+  during: async () => { await beat(page, 250); await cue(NAME, t0); await prepareScan(page, { image: labelPng, link }); await setRole(page, 'Customer', 'not logged in'); },
+});
+await playScan(page);
+await page.goto(link);
+// ...
+await sceneCard(page, { headline: 'In the office', sub: 'The manager opens the order', icon: 'desktop' }, {
+  during: async () => { await signIn(page); await page.goto('/orders/42'); await setRole(page, 'Manager', 'admin app'); },
+});
+```
+
+Render the real label (the app's label PDF or PNG endpoint, cropped to one label) rather than drawing one, and pass `qrBox` so the viewfinder locks on the code.
 
 ## A demo that edits real data must put it back
 

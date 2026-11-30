@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+
 import type { CDPSession, Locator, Page } from '@playwright/test';
 
 import { SLOWMO } from './timeline';
@@ -15,8 +17,16 @@ import { SLOWMO } from './timeline';
  * The cursor, caption and spotlight live on <html>, outside the element we scale.
  * Otherwise the zoom would drag them along with the page.
  *
- * The layers survive navigation: every helper re-mounts them if a page load removed them,
- * and the cursor comes back where it was.
+ * The layers survive navigation: the page keeps their state in window.name, and an init
+ * script mounts them again before the next document paints (cursor where it was, role badge,
+ * a scene card that covers the load). Every helper also re-mounts them if that failed.
+ *
+ * Story context (each one has a switch, default on):
+ *  - Address bar (DEMO_ADDRESS_BAR): a slim fake browser URL bar at the top with the real current
+ *    path (`addressText`); the page is pushed down below it.
+ *  - Role badge (DEMO_ROLE_BADGE): `setRole`, a small pill in a corner, e.g. "Tenant · not logged in".
+ *  - Scene cards (DEMO_SCENE_CARDS): `sceneCard`, a full-screen title card at a change of app or person.
+ *  - Scan scene (DEMO_SCAN_SCENE): `scanScene`, a phone camera scanning a printed QR label.
  *
  * Time: every duration here is in output (video) time. With slow-motion capture
  * (DEMO_SLOWMO=S, see timeline.ts) the waits on this side are S times longer and the page's
@@ -50,11 +60,42 @@ export interface CameraOptions {
   captionPosition?: 'auto' | 'bottom' | 'top';
   /** Cursor look. Default: DEMO_CURSOR, else 'finger'. */
   cursor?: CursorStyle;
+  /** Fake browser address bar at the top. Default: DEMO_ADDRESS_BAR (on unless '0'). */
+  addressBar?: boolean;
+  /** Host the address bar shows instead of the real one (e.g. 'example.app'). Default: DEMO_ADDRESS_HOST. */
+  addressHost?: string;
+  /** `setRole` shows a badge. Default: DEMO_ROLE_BADGE (on unless '0'). */
+  roleBadge?: boolean;
+  /** `sceneCard` shows a card. Default: DEMO_SCENE_CARDS (on unless '0'). */
+  sceneCards?: boolean;
+  /** `scanScene` plays. Default: DEMO_SCAN_SCENE (on unless '0'). */
+  scanScene?: boolean;
+}
+
+const envOn = (k: string) => process.env[k] !== '0' && process.env[k] !== 'false';
+/** Height of the fake address bar, CSS px. */
+export const BAR_HEIGHT = 40;
+
+/**
+ * The address bar text for a URL: host (or `host`) + path, every path segment longer than 12
+ * characters cut to 4 + '…' (tokens), '?…' for a query. Non-http(s) URLs give ''. The page
+ * computes the same text (see `layers`); assert the bar with this function.
+ */
+export function addressText(href: string, host = ''): string {
+  let u: URL;
+  try { u = new URL(href); } catch { return ''; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+  const p = u.pathname.split('/').map(x => (x.length > 12 ? `${x.slice(0, 4)}…` : x)).join('/');
+  return (host || u.host) + (p === '/' ? '' : p) + (u.search ? '?…' : '');
 }
 
 type Box = { x: number; y: number; width: number; height: number };
 interface PageState {
   opts: Required<CameraOptions>; x: number; y: number; cdp?: CDPSession;
+  /** Top band the address bar takes (0 without it), CSS px. */
+  inset: number;
+  /** The role badge's inner HTML (null: none). */
+  role?: string | null;
   /** What the camera is on (viewport px): the caption keeps clear of it. */
   focus?: Box;
   /** The caption's current edge. */
@@ -98,10 +139,109 @@ const CURSORS: Record<CursorStyle, { html: string; w: number; h: number; tipX: n
   dot: { w: 26, h: 26, tipX: 13, tipY: 13, html: '<div class="__dot"></div>' },
 };
 
-function css(o: Required<CameraOptions>): string {
+/** Where a top caption sits: under the address bar, or 44 px from the top. */
+const capTop = (inset: number) => (inset ? inset + 14 : 44);
+
+function css(o: Required<CameraOptions>, inset: number): string {
   const c = CURSORS[o.cursor];
   return `
-    :root { --demo-accent: ${o.accent}; }
+    :root { --demo-accent: ${o.accent}; --demo-inset: ${inset}px; }
+    /* The address bar takes the top band: the page starts below it, and the app's own
+     * fixed/sticky top-0 layers (headers, modal backdrops) are moved below it too. */
+    html.${STAGE}-inset { padding-top: var(--demo-inset) !important; scroll-padding-top: var(--demo-inset); box-sizing: border-box; }
+    [data-demo-inset] { top: var(--demo-inset) !important; }
+    #${STAGE}-bar {
+      position: fixed; top: 0; left: 0; right: 0; height: var(--demo-inset); z-index: 2147483644;
+      box-sizing: border-box; padding: 5px 10px; display: flex; align-items: center; justify-content: center;
+      background: #F3F3F6; border-bottom: 1px solid #DDDDE3; pointer-events: none;
+      font-family: -apple-system, 'SF Pro Text', ${o.font};
+    }
+    #${STAGE}-bar .__field {
+      flex: 1; max-width: 720px; height: 100%; box-sizing: border-box; padding: 0 12px; border-radius: 10px;
+      background: #E4E4EA; display: flex; align-items: center; justify-content: center; gap: 6px;
+      color: #1C1C22; font-size: 14px; font-weight: 500; letter-spacing: .01em; white-space: nowrap; overflow: hidden;
+    }
+    #${STAGE}-bar .__url { overflow: hidden; text-overflow: ellipsis; }
+    #${STAGE}-bar svg { flex: none; }
+    #${STAGE}-badge {
+      position: fixed; z-index: 2147483647; pointer-events: none; display: flex; align-items: center; gap: 7px;
+      padding: 6px 12px 6px 9px; border-radius: 999px; background: rgba(22,22,32,.88); color: #fff;
+      font: 500 12.5px/1.25 ${o.font}; white-space: nowrap;
+      box-shadow: 0 6px 18px rgba(20,16,40,.28); opacity: 0; transition: opacity .3s ease;
+    }
+    #${STAGE}-badge.__on { opacity: 1; }
+    #${STAGE}-badge.__hid { opacity: 0; }
+    #${STAGE}-badge b { font-weight: 750; }
+    #${STAGE}-badge .__dot { width: 8px; height: 8px; border-radius: 50%; background: var(--demo-accent); box-shadow: 0 0 0 2px rgba(255,255,255,.92); }
+    #${STAGE}-badge.__tl { top: calc(var(--demo-inset) + 10px); left: 10px; }
+    #${STAGE}-badge.__tr { top: calc(var(--demo-inset) + 10px); right: 10px; }
+    #${STAGE}-badge.__bl { bottom: 14px; left: 10px; }
+    #${STAGE}-badge.__br { bottom: 14px; right: 10px; }
+    @media (min-width: 1200px) {
+      #${STAGE}-badge { font-size: 16px; padding: 8px 16px 8px 12px; }
+      #${STAGE}-badge.__bl, #${STAGE}-badge.__br { bottom: 20px; }
+    }
+    #${STAGE}-card {
+      position: fixed; inset: 0; z-index: 2147483647; pointer-events: none; box-sizing: border-box; padding: 32px;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
+      color: #fff; font-family: ${o.font};
+      background:
+        radial-gradient(120% 70% at 50% 28%, color-mix(in srgb, var(--demo-accent) 78%, #fff) 0%, transparent 62%),
+        linear-gradient(165deg, var(--demo-accent) 0%, color-mix(in srgb, var(--demo-accent) 55%, #000) 100%);
+      opacity: 0; transition: opacity .45s ease;
+    }
+    #${STAGE}-card.__on { opacity: 1; }
+    #${STAGE}-card .__in { display: flex; flex-direction: column; align-items: center; transform: translateY(14px); transition: transform .7s cubic-bezier(.22,.61,.36,1); }
+    #${STAGE}-card.__on .__in { transform: none; }
+    #${STAGE}-card .__icon {
+      width: 72px; height: 72px; border-radius: 22px; margin-bottom: 28px; display: grid; place-items: center;
+      background: rgba(255,255,255,.14); border: 1.5px solid rgba(255,255,255,.34);
+    }
+    #${STAGE}-card .__kicker { margin-bottom: 14px; font-size: 12px; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; opacity: .78; }
+    #${STAGE}-card .__head { font-size: 34px; font-weight: 760; line-height: 1.15; letter-spacing: -.01em; }
+    #${STAGE}-card .__sub { margin-top: 16px; max-width: 340px; font-size: 18px; line-height: 1.45; opacity: .9; }
+    @media (min-width: 1200px) {
+      #${STAGE}-card .__head { font-size: 60px; }
+      #${STAGE}-card .__sub { font-size: 28px; max-width: 900px; margin-top: 22px; }
+      #${STAGE}-card .__icon { transform: scale(1.4); margin-bottom: 44px; }
+    }
+    #${STAGE}-scan { position: fixed; inset: 0; z-index: 2147483645; overflow: hidden; background: #0B0D12; opacity: 0; transition: opacity .45s ease; font-family: ${o.font}; }
+    #${STAGE}-scan.__on { opacity: 1; }
+    #${STAGE}-scan .__world { position: absolute; inset: 0; transform: scale(.82) translateY(30px); filter: blur(2px); }
+    #${STAGE}-scan .__world.__go { animation: ${STAGE}-approach 2.6s cubic-bezier(.3,.6,.3,1) both; }
+    @keyframes ${STAGE}-approach { from { transform: scale(.82) translateY(30px); filter: blur(2px); } to { transform: none; filter: none; } }
+    #${STAGE}-scan .__surface { position: absolute; inset: 0; }
+    #${STAGE}-scan .__wrap { position: absolute; left: 50%; top: 47%; width: 78%; transform: translate(-50%, -50%) rotate(-2.5deg); }
+    #${STAGE}-scan .__sticker { border-radius: 6px; overflow: hidden; background: #fff; box-shadow: 0 14px 34px rgba(0,0,0,.42), 0 0 0 1px rgba(0,0,0,.1); }
+    #${STAGE}-scan .__sticker img { display: block; width: 100%; }
+    #${STAGE}-scan .__vf { position: absolute; transition: left .9s cubic-bezier(.4,0,.2,1), top .9s cubic-bezier(.4,0,.2,1), width .9s cubic-bezier(.4,0,.2,1), height .9s cubic-bezier(.4,0,.2,1); }
+    #${STAGE}-scan .__vf i { position: absolute; width: 28px; height: 28px; border: 0 solid rgba(255,255,255,.95); transition: border-color .3s; }
+    #${STAGE}-scan .__vf i:nth-child(1) { left: 0; top: 0; border-left-width: 4px; border-top-width: 4px; border-top-left-radius: 10px; }
+    #${STAGE}-scan .__vf i:nth-child(2) { right: 0; top: 0; border-right-width: 4px; border-top-width: 4px; border-top-right-radius: 10px; }
+    #${STAGE}-scan .__vf i:nth-child(3) { left: 0; bottom: 0; border-left-width: 4px; border-bottom-width: 4px; border-bottom-left-radius: 10px; }
+    #${STAGE}-scan .__vf i:nth-child(4) { right: 0; bottom: 0; border-right-width: 4px; border-bottom-width: 4px; border-bottom-right-radius: 10px; }
+    #${STAGE}-scan .__vf.__lock i { border-color: #FFD60A; }
+    #${STAGE}-scan .__line {
+      position: absolute; left: 4%; right: 4%; top: 0; height: 3px; border-radius: 2px; opacity: 0;
+      background: linear-gradient(90deg, transparent, #FFD60A, transparent); box-shadow: 0 0 14px #FFD60A;
+    }
+    #${STAGE}-scan .__vf.__sweep .__line { animation: ${STAGE}-sweep 1.1s ease-in-out 2 alternate; }
+    @keyframes ${STAGE}-sweep { 0% { top: 4%; opacity: .95; } 100% { top: 94%; opacity: .95; } }
+    #${STAGE}-scan .__hint {
+      position: absolute; left: 50%; top: 104px; transform: translateX(-50%); padding: 7px 14px; border-radius: 999px;
+      background: rgba(0,0,0,.55); color: #fff; font-size: 14px; font-weight: 500; white-space: nowrap;
+    }
+    #${STAGE}-scan .__chip {
+      position: absolute; left: 50%; bottom: 150px; transform: translate(-50%, 24px); opacity: 0;
+      transition: opacity .4s ease, transform .5s cubic-bezier(.22,.61,.36,1);
+      display: flex; align-items: center; gap: 12px; box-sizing: border-box; width: min(380px, calc(100vw - 40px));
+      padding: 12px 12px 12px 16px; border-radius: 18px; background: rgba(255,255,255,.96); color: #14141F;
+      box-shadow: 0 16px 40px rgba(0,0,0,.4);
+    }
+    #${STAGE}-scan .__chip.__on { opacity: 1; transform: translate(-50%, 0); }
+    #${STAGE}-scan .__chip .__k { display: block; font-size: 12px; font-weight: 600; color: #6B6B78; }
+    #${STAGE}-scan .__chip .__u { display: block; margin-top: 2px; font-size: 15.5px; font-weight: 650; color: var(--demo-accent); word-break: break-all; }
+    #${STAGE}-scan .__chip .__open { margin-left: auto; flex: none; padding: 9px 16px; border-radius: 999px; background: var(--demo-accent); color: #fff; font-size: 14.5px; font-weight: 700; }
     #${STAGE}-cursor {
       position: fixed; top: 0; left: 0; z-index: 2147483647; width: 0; height: 0;
       pointer-events: none; transition: opacity .3s ease; will-change: transform;
@@ -146,7 +286,7 @@ function css(o: Required<CameraOptions>): string {
       font-family: ${o.font};
       opacity: 0; transition: opacity .35s ease, transform .35s ease;
     }
-    #${STAGE}-cap.__top { top: 44px; }
+    #${STAGE}-cap.__top { top: ${capTop(inset)}px; }
     #${STAGE}-cap.__bottom { bottom: 44px; }
     #${STAGE}-cap.__on { opacity: 1; transform: translate(-50%, 0); }
     /* Desktop: a wider, larger caption, read from across a room or in a shrunk-down embed. */
@@ -191,27 +331,147 @@ async function applySlowmo(page: Page, s: PageState): Promise<void> {
   await s.cdp.send('Animation.setPlaybackRate', { playbackRate: 1 / SLOWMO });
 }
 
+interface LayerCfg {
+  stage: string; style: string; hand: string; bar: boolean; host: string;
+  x: number; y: number; edge: 'top' | 'bottom';
+  badge: { html: string; corner: string } | null;
+  card: string | null;
+  /** Init script: take the state the previous document saved in window.name (or do nothing). */
+  fromName: boolean;
+}
+
+/**
+ * Mount the missing layers on <html> (runs in the page, self-contained). As an init script it
+ * waits for <html>, so the layers are there at the first paint of a new document. Once per
+ * document it starts the address bar updater, the fixed-header mover and the pagehide saver.
+ */
+function layers(cfg: LayerCfg): void {
+  const go = () => {
+    const d = document, root = d.documentElement, w = window as any, st = cfg.stage;
+    if (cfg.fromName) {
+      if (typeof window.name !== 'string' || !window.name.startsWith(`${st}:`)) return;
+      try { Object.assign(cfg, JSON.parse(window.name.slice(st.length + 1))); } catch { return; }
+      window.name = '';
+    }
+    if (!d.getElementById(`${st}-style`)) {
+      const tag = d.createElement('style');
+      tag.id = `${st}-style`;
+      tag.textContent = cfg.style;
+      (d.head ?? root).appendChild(tag);
+    }
+    if (cfg.bar) root.classList.add(`${st}-inset`);
+    const make = (id: string) => {
+      if (d.getElementById(`${st}-${id}`)) return null;
+      const el = d.createElement('div');
+      el.id = `${st}-${id}`;
+      root.appendChild(el);
+      return el;
+    };
+    const bar = cfg.bar ? make('bar') : null;
+    if (bar) {
+      bar.innerHTML = '<div class="__field"><svg width="11" height="13" viewBox="0 0 11 13" aria-hidden="true">'
+        + '<rect x=".75" y="5.5" width="9.5" height="7" rx="1.6" fill="#5F5F6B"/>'
+        + '<path d="M2.9 5.6V3.9a2.6 2.6 0 0 1 5.2 0v1.7" fill="none" stroke="#5F5F6B" stroke-width="1.4"/></svg>'
+        + '<span class="__url"></span></div>';
+    }
+    make('spot');
+    const cap = make('cap');
+    if (cap) cap.classList.add(cfg.edge === 'top' ? '__top' : '__bottom');
+    const badge = make('badge');
+    if (badge) {
+      badge.className = `__${cfg.badge?.corner ?? 'bl'}`;
+      if (cfg.badge) { badge.innerHTML = cfg.badge.html; badge.classList.add('__on'); }
+    }
+    const cursor = make('cursor');
+    if (cursor) {
+      cursor.innerHTML = `<div class="__ripple"></div><div class="__hand">${cfg.hand}</div>`;
+      cursor.style.transform = `translate(${cfg.x}px, ${cfg.y}px)`;
+    }
+    const card = make('card');
+    if (card && cfg.card) { // a scene card covered the navigation: it stays up, no fade
+      card.style.transition = 'none';
+      card.innerHTML = cfg.card;
+      card.classList.add('__on');
+      void card.offsetWidth;
+      card.style.transition = '';
+    }
+    if (w.__demoBoot) return;
+    w.__demoBoot = true;
+    // The address bar follows the real location (also pushState navigations). Same text as addressText().
+    const fmt = (href: string) => {
+      let u: URL;
+      try { u = new URL(href); } catch { return ''; }
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+      const p = u.pathname.split('/').map(x => (x.length > 12 ? `${x.slice(0, 4)}…` : x)).join('/');
+      return (cfg.host || u.host) + (p === '/' ? '' : p) + (u.search ? '?…' : '');
+    };
+    const tick = () => {
+      const el = d.querySelector(`#${st}-bar .__url`);
+      const t = fmt(location.href);
+      if (el && el.textContent !== t) el.textContent = t;
+    };
+    tick();
+    setInterval(tick, 100);
+    if (cfg.bar) {
+      // The app's fixed/sticky layers pinned at top 0 (a header, a modal backdrop) would hide under the bar.
+      let queued = false;
+      const fix = () => {
+        queued = false;
+        if (!d.body) return;
+        for (const el of Array.from(d.body.querySelectorAll('*'))) {
+          if (el.hasAttribute('data-demo-inset')) continue;
+          const cs = getComputedStyle(el);
+          if ((cs.position === 'fixed' || cs.position === 'sticky') && cs.top === '0px') el.setAttribute('data-demo-inset', '');
+        }
+      };
+      const ours = (n: Node) => (n instanceof Element ? n : n.parentElement)?.closest(`[id^="${st}-"]`);
+      new MutationObserver(ms => {
+        if (!queued && ms.some(m => !ours(m.target))) { queued = true; setTimeout(fix, 50); }
+      }).observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] });
+      fix();
+    }
+    // Hand the layers to the next document (see the init script). Kept current all the time:
+    // Chromium starts the next document before the old one's pagehide/unload handlers run.
+    const save = () => {
+      const out: Record<string, unknown> = {};
+      const m = d.getElementById(`${st}-cursor`)?.style.transform.match(/translate\(([-\d.]+)px, ([-\d.]+)px\)/);
+      if (m) { out.x = Number(m[1]); out.y = Number(m[2]); }
+      const b = d.getElementById(`${st}-badge`);
+      if (b?.classList.contains('__on')) {
+        out.badge = { html: b.innerHTML, corner: (Array.from(b.classList).find(k => /^__[tb][lr]$/.test(k)) ?? '__bl').slice(2) };
+      }
+      const k = d.getElementById(`${st}-card`);
+      if (k?.classList.contains('__on')) out.card = k.innerHTML;
+      out.edge = d.getElementById(`${st}-cap`)?.classList.contains('__top') ? 'top' : 'bottom';
+      const name = `${st}:${JSON.stringify(out)}`;
+      if (window.name !== name) window.name = name;
+    };
+    w.__demoSave = save;
+    save();
+    setInterval(save, 50);
+  };
+  if (document.documentElement) go();
+  else new MutationObserver((_, o) => { if (document.documentElement) { o.disconnect(); go(); } }).observe(document, { childList: true });
+}
+
+const INIT = new WeakSet<Page>();
+
+function layerCfg(page: Page, s: PageState, fromName: boolean): LayerCfg {
+  return {
+    stage: STAGE, style: css(s.opts, s.inset), hand: CURSORS[s.opts.cursor].html, bar: s.opts.addressBar,
+    host: s.opts.addressHost, x: s.x, y: s.y, edge: s.edge ?? preferredEdge(s, 1280),
+    badge: s.role ? { html: s.role, corner: 'bl' } : null, card: null, fromName,
+  };
+}
+
 async function inject(page: Page, s: PageState): Promise<void> {
   await applySlowmo(page, s);
-  await page.evaluate(({ stage, style, x, y, hand, edge }) => {
-    if (!document.getElementById(`${stage}-style`)) {
-      const tag = document.createElement('style');
-      tag.id = `${stage}-style`;
-      tag.textContent = style;
-      document.head.appendChild(tag);
-    }
-    for (const id of ['cursor', 'cap', 'spot']) {
-      if (document.getElementById(`${stage}-${id}`)) continue;
-      const el = document.createElement('div');
-      el.id = `${stage}-${id}`;
-      if (id === 'cursor') {
-        el.innerHTML = `<div class="__ripple"></div><div class="__hand">${hand}</div>`;
-        el.style.transform = `translate(${x}px, ${y}px)`;
-      }
-      if (id === 'cap') el.classList.add(edge === 'top' ? '__top' : '__bottom');
-      document.documentElement.appendChild(el);
-    }
-  }, { stage: STAGE, style: css(s.opts), x: s.x, y: s.y, hand: CURSORS[s.opts.cursor].html, edge: s.edge ?? preferredEdge(s, 1280) });
+  if (!INIT.has(page)) {
+    INIT.add(page);
+    await page.addInitScript(layers, layerCfg(page, s, true));
+  }
+  await page.evaluate(layers, layerCfg(page, s, false));
+  await page.evaluate(() => { (window as any).__demoNode = true; });
 }
 
 export async function mountCursor(page: Page, opts: CameraOptions = {}): Promise<void> {
@@ -220,6 +480,7 @@ export async function mountCursor(page: Page, opts: CameraOptions = {}): Promise
   const prev = STATE.get(page);
   const envCursor = process.env.DEMO_CURSOR as CursorStyle | undefined;
   const cursor = opts.cursor ?? (envCursor && envCursor in CURSORS ? envCursor : 'finger');
+  const addressBar = opts.addressBar ?? envOn('DEMO_ADDRESS_BAR');
   const s: PageState = {
     opts: {
       accent: opts.accent ?? '#6C5CE7',
@@ -227,10 +488,17 @@ export async function mountCursor(page: Page, opts: CameraOptions = {}): Promise
       root: opts.root ?? 'body',
       captionPosition: opts.captionPosition ?? 'auto',
       cursor,
+      addressBar,
+      addressHost: opts.addressHost ?? process.env.DEMO_ADDRESS_HOST ?? '',
+      roleBadge: opts.roleBadge ?? envOn('DEMO_ROLE_BADGE'),
+      sceneCards: opts.sceneCards ?? envOn('DEMO_SCENE_CARDS'),
+      scanScene: opts.scanScene ?? envOn('DEMO_SCAN_SCENE'),
     },
     x: prev?.x ?? vp.width / 2,
     y: prev?.y ?? vp.height / 2,
     cdp: prev?.cdp,
+    inset: addressBar ? BAR_HEIGHT : 0,
+    role: prev?.role,
   };
   s.edge = preferredEdge(s, vp.width);
   STATE.set(page, s);
@@ -241,9 +509,237 @@ export async function mountCursor(page: Page, opts: CameraOptions = {}): Promise
 async function ensure(page: Page): Promise<PageState | undefined> {
   const s = STATE.get(page);
   if (!s) return undefined;
-  const there = await page.evaluate(stage => !!document.getElementById(`${stage}-cursor`), STAGE).catch(() => true);
-  if (!there) await inject(page, s);
+  // A new document: the init script may have mounted the layers already, but slow motion and
+  // anything it missed come from here.
+  const there = await page.evaluate(() => !!(window as any).__demoNode).catch(() => true);
+  if (!there) {
+    s.focus = undefined; // the last target was on the old page: captions and the badge must not dodge it
+    await inject(page, s);
+  }
   return s;
+}
+
+/** The story-context switches in effect for this page (after `mountCursor`), for a spec's checks. */
+export function features(page: Page): { addressBar: boolean; roleBadge: boolean; sceneCards: boolean; scanScene: boolean } {
+  const o = STATE.get(page)?.opts;
+  return { addressBar: !!o?.addressBar, roleBadge: !!o?.roleBadge, sceneCards: !!o?.sceneCards, scanScene: !!o?.scanScene };
+}
+
+/** Selectors of the context layers, for a spec's checks (`#__demo-bar .__url`, `#__demo-badge`, `#__demo-card`). */
+export const LAYER = { bar: `#${STAGE}-bar .__url`, badge: `#${STAGE}-badge`, card: `#${STAGE}-card`, scan: `#${STAGE}-scan` };
+
+const escHtml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/**
+ * Keep the role badge in a corner that covers nothing the camera is on: not the last glide or
+ * zoom target and not the caption. Phones prefer bottom-left, wide viewports bottom-right. When
+ * every corner is taken (a zoomed sheet below, the caption above) it fades out until one is free.
+ * A visible badge that moves fades out and in (Web Animations, so it slows with slow motion).
+ */
+async function placeBadge(page: Page, s: PageState): Promise<void> {
+  if (!s.role) return;
+  await page.evaluate(({ stage, focus, inset }) => {
+    const b = document.getElementById(`${stage}-badge`);
+    if (!b || !b.classList.contains('__on')) return;
+    const vw = innerWidth, vh = innerHeight, bw = b.offsetWidth, bh = b.offsetHeight;
+    const top = inset + 10, bottom = vh - 14 - bh, m = 10;
+    const at: Record<string, { x: number; y: number }> = {
+      bl: { x: m, y: bottom }, br: { x: vw - m - bw, y: bottom }, tl: { x: m, y: top }, tr: { x: vw - m - bw, y: top },
+    };
+    const cap = document.getElementById(`${stage}-cap`);
+    const capBox = cap?.classList.contains('__on') ? cap.getBoundingClientRect() : null;
+    const overlap = (p: { x: number; y: number }, o: { x: number; y: number; width: number; height: number } | null) => {
+      if (!o) return 0;
+      const w = Math.min(p.x + bw + 8, o.x + o.width) - Math.max(p.x - 8, o.x);
+      const h = Math.min(p.y + bh + 8, o.y + o.height) - Math.max(p.y - 8, o.y);
+      return w > 0 && h > 0 ? w * h : 0;
+    };
+    const order = vw >= 900 ? ['br', 'bl', 'tr', 'tl'] : ['bl', 'br', 'tl', 'tr'];
+    const best = order.find(k => !overlap(at[k], focus) && !overlap(at[k], capBox));
+    b.classList.toggle('__hid', !best);
+    const now = Array.from(b.classList).find(k => /^__[tb][lr]$/.test(k))?.slice(2);
+    if (!best || now === best) return;
+    const move = () => { for (const k of order) b.classList.toggle(`__${k}`, k === best); };
+    if (getComputedStyle(b).opacity === '0') { move(); return; }
+    const out = b.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, fill: 'forwards' });
+    out.onfinish = () => { move(); b.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260 }); out.cancel(); };
+  }, { stage: STAGE, focus: s.focus ?? null, inset: s.inset });
+}
+
+/**
+ * The role badge: who is holding the device, e.g. `setRole(page, 'Tenant', 'not logged in')` →
+ * "Tenant · not logged in". Shown until the next call; `null` hides it. Survives navigations.
+ * No-op when the badge is off (DEMO_ROLE_BADGE=0).
+ */
+export async function setRole(page: Page, role: string | null, detail?: string): Promise<void> {
+  const s = await ensure(page);
+  if (!s || !s.opts.roleBadge) return;
+  s.role = role === null ? null : `<span class="__dot"></span><span><b>${escHtml(role)}</b>${detail ? ` · ${escHtml(detail)}` : ''}</span>`;
+  await page.evaluate(({ stage, html }) => {
+    const b = document.getElementById(`${stage}-badge`);
+    if (!b) return;
+    if (html === null) { b.classList.remove('__on'); return; }
+    if (b.classList.contains('__on') && b.innerHTML !== html) {
+      const out = b.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, fill: 'forwards' });
+      out.onfinish = () => { b.innerHTML = html; b.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260 }); out.cancel(); };
+      return;
+    }
+    b.innerHTML = html;
+    b.classList.add('__on');
+  }, { stage: STAGE, html: s.role });
+  await wait(page, 480);
+  await placeBadge(page, s);
+}
+
+export interface SceneCard {
+  /** Large line: where we are, e.g. "In the office". */
+  headline: string;
+  /** One short line under it: who does what. */
+  sub?: string;
+  /** Small uppercase line above the headline, e.g. "Scene 2 of 3". */
+  kicker?: string;
+  /** A line icon above it all. Default 'phone'. */
+  icon?: 'phone' | 'desktop' | 'none';
+}
+
+const ICONS = {
+  phone: '<svg width="30" height="38" viewBox="0 0 30 38" fill="none" stroke="#fff" stroke-width="2.4"><rect x="3" y="2" width="24" height="34" rx="5"/><path d="M12 31h6" stroke-linecap="round"/></svg>',
+  desktop: '<svg width="40" height="34" viewBox="0 0 40 34" fill="none" stroke="#fff" stroke-width="2.4"><rect x="2" y="2" width="36" height="23" rx="3.5"/><path d="M14 32h12M20 25v7" stroke-linecap="round"/></svg>',
+  none: '',
+};
+
+/**
+ * A full-screen title card in the brand colour and font, at every change of app or person:
+ * fades in, holds `hold` ms (output time), fades out. It is a layer in the page, so there is no
+ * video stitching; it covers the app only while it is up, never during an interaction.
+ *
+ * `during` runs while the card covers the screen: navigate, sign in, switch role there. A card
+ * up at a navigation is mounted again before the next document paints, so the load never shows.
+ * Its time counts toward `hold`. `instant`: up at once, no fade in: the opening card, with
+ * `beat(page, 250)` then `cue` inside `during` (cue keeps 0.4 s of wall time before its mark).
+ * With DEMO_SCENE_CARDS=0 only `during` runs.
+ */
+export async function sceneCard(page: Page, card: SceneCard,
+  opts: { hold?: number; during?: () => Promise<void>; instant?: boolean } = {}): Promise<void> {
+  const s = await ensure(page);
+  if (!s || !s.opts.sceneCards) { await opts.during?.(); return; }
+  const hold = opts.hold ?? 2000;
+  const icon = ICONS[card.icon ?? 'phone'];
+  const html = `<div class="__in">${icon ? `<div class="__icon">${icon}</div>` : ''}`
+    + (card.kicker ? `<div class="__kicker">${escHtml(card.kicker)}</div>` : '')
+    + `<div class="__head">${escHtml(card.headline)}</div>`
+    + (card.sub ? `<div class="__sub">${escHtml(card.sub)}</div>` : '') + '</div>';
+  const show = (instant: boolean) => page.evaluate(({ stage, html, instant }) => {
+    const k = document.getElementById(`${stage}-card`);
+    if (!k) return;
+    if (k.classList.contains('__on') && k.innerHTML === html) return;
+    if (instant) k.style.transition = 'none';
+    k.innerHTML = html;
+    void k.offsetWidth;
+    k.classList.add('__on');
+    if (instant) { void k.offsetWidth; k.style.transition = ''; }
+  }, { stage: STAGE, html, instant });
+  await show(!!opts.instant);
+  if (!opts.instant) await wait(page, 500);
+  const t0 = Date.now();
+  if (opts.during) {
+    await page.evaluate(() => (window as any).__demoSave?.());
+    await opts.during();
+    await ensure(page);
+    await show(true); // in case the init script could not carry it over
+  }
+  await wait(page, Math.max(400, hold - (Date.now() - t0) / SLOWMO));
+  await page.evaluate(stage => document.getElementById(`${stage}-card`)?.classList.remove('__on'), STAGE);
+  await wait(page, 520);
+}
+
+export interface ScanSceneOptions {
+  /** The printed label: a PNG/JPEG file path or a data: URL (render the app's real label). */
+  image: string;
+  /** The link the QR code holds; the chip shows it as `addressText(link)`. */
+  link: string;
+  /** Where the QR code sits inside the label image, as fractions [x0, y0, x1, y1]. Default: the whole image. */
+  qrBox?: [number, number, number, number];
+  /** CSS `background` of the surface the label is stuck on. Default: dark painted metal. */
+  surface?: string;
+  /** Top hint. Default 'Point the camera at the QR code'. */
+  hint?: string;
+  /** Chip label and button. Default 'QR code' / 'Open'. */
+  label?: string;
+  action?: string;
+}
+
+/**
+ * A phone camera scanning a printed QR label: the label on a surface comes closer, the
+ * viewfinder closes in on the code and locks, a scan line sweeps, and a chip with the link pops
+ * up; the finger taps it. Then navigate to the link yourself (the overlay goes with the page).
+ * The overlay covers the address bar: it is the camera app. With DEMO_SCAN_SCENE=0 it returns
+ * at once. Returns the chip text, for the spec's checks.
+ *
+ * `scanScene` = `prepareScan` (the still camera view, instantly: mount it under an opening
+ * scene card's `during`) + `playScan` (the motion and the tap).
+ */
+export async function scanScene(page: Page, o: ScanSceneOptions): Promise<string> {
+  const text = await prepareScan(page, o);
+  await playScan(page);
+  return text;
+}
+
+export async function prepareScan(page: Page, o: ScanSceneOptions): Promise<string> {
+  const s = await ensure(page);
+  const text = addressText(o.link, s?.opts.addressHost);
+  if (!s || !s.opts.scanScene) return text;
+  const src = o.image.startsWith('data:') ? o.image
+    : `data:image/${/\.jpe?g$/i.test(o.image) ? 'jpeg' : 'png'};base64,${fs.readFileSync(o.image).toString('base64')}`;
+  await page.evaluate(({ stage, src, text, o }) => {
+    document.getElementById(`${stage}-scan`)?.remove();
+    const v = document.createElement('div');
+    v.id = `${stage}-scan`;
+    const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    v.innerHTML = `<div class="__world"><div class="__surface"></div><div class="__wrap"><div class="__sticker"><img alt="QR label"></div>`
+      + '<div class="__vf"><i></i><i></i><i></i><i></i><div class="__line"></div></div></div></div>'
+      + (o.hint === '' ? '' : `<div class="__hint">${esc(o.hint ?? 'Point the camera at the QR code')}</div>`)
+      + `<div class="__chip" role="button"><div><span class="__k">${esc(o.label ?? 'QR code')}</span><span class="__u">${esc(text)}</span></div>`
+      + `<span class="__open">${esc(o.action ?? 'Open')}</span></div>`;
+    (v.querySelector('.__surface') as HTMLElement).style.background = o.surface
+      ?? 'radial-gradient(120% 60% at 30% 20%, #59606B 0%, #2E333B 55%, #1B1E24 100%)';
+    (v.querySelector('img') as HTMLImageElement).src = src;
+    const [x0, y0, x1, y1] = o.qrBox ?? [0, 0, 1, 1];
+    const vf = v.querySelector('.__vf') as HTMLElement;
+    // Start wide around the whole label; scanScene() closes in on the code.
+    Object.assign(vf.style, { left: '-9%', top: '-16%', width: '118%', height: '132%' });
+    vf.dataset.lock = JSON.stringify({ left: `${x0 * 100 - 4}%`, top: `${y0 * 100 - 6}%`, width: `${(x1 - x0) * 100 + 8}%`, height: `${(y1 - y0) * 100 + 12}%` });
+    document.documentElement.appendChild(v);
+  }, { stage: STAGE, src, text, o: { ...o, image: '' } });
+  await page.locator(`${LAYER.scan} img`).evaluate((img: HTMLImageElement) => img.decode());
+  await page.evaluate(stage => {
+    const v = document.getElementById(`${stage}-scan`);
+    if (!v) return;
+    v.style.transition = 'none';
+    v.classList.add('__on');
+    void v.offsetWidth;
+    v.style.transition = '';
+  }, STAGE);
+  return text;
+}
+
+export async function playScan(page: Page): Promise<void> {
+  const s = await ensure(page);
+  if (!s || !s.opts.scanScene || !(await page.locator(LAYER.scan).count())) return;
+  await page.evaluate(stage => document.querySelector(`#${stage}-scan .__world`)?.classList.add('__go'), STAGE);
+  await wait(page, 1300);
+  await page.evaluate(stage => {
+    const vf = document.querySelector(`#${stage}-scan .__vf`) as HTMLElement | null;
+    if (!vf) return;
+    Object.assign(vf.style, JSON.parse(vf.dataset.lock ?? '{}'));
+    vf.classList.add('__sweep');
+  }, STAGE);
+  await wait(page, 1500);
+  await page.evaluate(stage => document.querySelector(`#${stage}-scan .__vf`)?.classList.add('__lock'), STAGE);
+  await wait(page, 500);
+  await page.evaluate(stage => document.querySelector(`#${stage}-scan .__chip`)?.classList.add('__on'), STAGE);
+  await wait(page, 900);
+  await glideAndClick(page, `${LAYER.scan} .__chip`, 700);
 }
 
 export interface Coach {
@@ -264,12 +760,12 @@ function preferredEdge(s: PageState, width: number): 'top' | 'bottom' {
  * is on. A visible caption that has to move fades out and back in on the new edge.
  */
 async function placeCaption(page: Page, s: PageState): Promise<void> {
-  const r = await page.evaluate(({ stage, focus, pref }) => {
+  const r = await page.evaluate(({ stage, focus, pref, topGap }) => {
     const cap = document.getElementById(`${stage}-cap`);
     if (!cap) return null;
     const vh = innerHeight, gap = 44, m = 12;
     const h = cap.offsetHeight, w = cap.offsetWidth, left = (innerWidth - w) / 2;
-    const rectAt = (e: string) => ({ top: e === 'top' ? gap : vh - gap - h, bottom: e === 'top' ? gap + h : vh - gap });
+    const rectAt = (e: string) => ({ top: e === 'top' ? topGap : vh - gap - h, bottom: e === 'top' ? topGap + h : vh - gap });
     const covers = (e: string) => {
       if (!focus || !h) return false;
       const c = rectAt(e);
@@ -279,7 +775,7 @@ async function placeCaption(page: Page, s: PageState): Promise<void> {
     const edge = covers(pref) && !covers(other) ? other : pref;
     const now = cap.classList.contains('__top') ? 'top' : 'bottom';
     return { edge, now, on: cap.classList.contains('__on') };
-  }, { stage: STAGE, focus: s.focus ?? null, pref: preferredEdge(s, await page.evaluate(() => innerWidth)) });
+  }, { stage: STAGE, focus: s.focus ?? null, pref: preferredEdge(s, await page.evaluate(() => innerWidth)), topGap: capTop(s.inset) });
   if (!r) return;
   s.edge = r.edge as 'top' | 'bottom';
   if (r.edge === r.now) return;
@@ -317,6 +813,7 @@ export async function say(page: Page, coach: Coach | null, hold = 0): Promise<vo
     if (s) await placeCaption(page, s); // measured with the new text, before it shows
     await page.evaluate(stage => document.getElementById(`${stage}-cap`)?.classList.add('__on'), STAGE);
   }
+  if (s) await placeBadge(page, s);
   await wait(page, hold || 400);
 }
 
@@ -375,11 +872,11 @@ async function boxOf(page: Page, selector: Target) {
   const el = locate(page, selector);
   await el.waitFor({ state: 'visible', timeout: 8000 });
   if (!(await isZoomed(page))) {
-    const target = await el.evaluate(n => {
+    const target = await el.evaluate((n, inset) => {
       const r = n.getBoundingClientRect(), m = 24;
-      if (r.top >= m && r.bottom <= innerHeight - m) return null;
-      return scrollY + r.top - Math.max(m, (innerHeight - r.height) / 2);
-    });
+      if (r.top >= inset + m && r.bottom <= innerHeight - m) return null;
+      return scrollY + r.top - inset - Math.max(m, (innerHeight - inset - r.height) / 2);
+    }, STATE.get(page)?.inset ?? 0);
     if (target !== null) await scrollPageTo(page, target);
     await el.scrollIntoViewIfNeeded({ timeout: 8000 });
   }
@@ -440,6 +937,7 @@ export async function glideTo(page: Page, selector: Target): Promise<void> {
   const s = await ensure(page);
   const box = await boxOf(page, selector);
   if (s) s.focus = box;
+  if (s) await placeBadge(page, s);
   if (s) await moveCursor(page, s, box.x + box.width / 2, box.y + box.height / 2);
 }
 
@@ -527,7 +1025,7 @@ export async function zoomTo(page: Page, selector: Target, scale = 1.5): Promise
   const box = await boxOf(page, selector);
   if (s) await syncCursor(page, s);
   const handle = await locate(page, selector).elementHandle();
-  const cur = await page.evaluate(({ root, stage, box, scale, cursor, ms, target }) => {
+  const cur = await page.evaluate(({ root, stage, box, scale, cursor, ms, target, inset }) => {
     // What to scale: the layer that is already zoomed; else the target's position:fixed layer
     // (a modal, a sheet, a viewer), which a transformed root would knock out of the viewport
     // (a transform makes the root the containing block of fixed children); else the root.
@@ -548,12 +1046,14 @@ export async function zoomTo(page: Page, selector: Target, scale = 1.5): Promise
     const W = r.width / oldS, H = r.height / oldS;
     const ex = (box.x - r.left) / oldS, ey = (box.y - r.top) / oldS;
     const ew = box.width / oldS, eh = box.height / oldS;
-    const place = (size: number, view: number) => (size * scale <= view - 2 * m ? (view - size * scale) / 2 : m);
-    // Keep the page covering the viewport: no empty band beside a zoomed page.
-    const clamp = (t: number, o: number, size: number, view: number) =>
-      size * scale >= view ? Math.min(-o, Math.max(view - o - size * scale, t)) : t;
-    const tx = clamp(place(ew, vw) - L0 - scale * ex, L0, W, vw);
-    const ty = clamp(place(eh, vh) - T0 - scale * ey, T0, H, vh);
+    // `lo`: where the visible band starts (below the address bar for y).
+    const place = (size: number, view: number, lo: number) =>
+      (size * scale <= view - lo - 2 * m ? lo + (view - lo - size * scale) / 2 : lo + m);
+    // Keep the page covering the visible band: no empty band beside a zoomed page.
+    const clamp = (t: number, o: number, size: number, view: number, lo: number) =>
+      size * scale >= view - lo ? Math.min(lo - o, Math.max(view - o - size * scale, t)) : t;
+    const tx = clamp(place(ew, vw, 0) - L0 - scale * ex, L0, W, vw, 0);
+    const ty = clamp(place(eh, vh, inset) - T0 - scale * ey, T0, H, vh, inset);
     // Where the cursor's page point lands after the zoom.
     const px = (cursor.x - r.left) / oldS, py = (cursor.y - r.top) / oldS;
     const next = {
@@ -640,14 +1140,14 @@ export async function zoomTo(page: Page, selector: Target, scale = 1.5): Promise
       if (!p) return;
       const k = Number(app.dataset.demoS), oTx = Number(app.dataset.demoTx), oTy = Number(app.dataset.demoTy);
       const cx = L0 + oTx + k * (ePage.x + p.x), cy = T0 + oTy + k * (ePage.y + p.y);
-      const left = 28, right = vw - 56, top = 24, bottom = vh - 24 - k * p.h;
+      const left = 28, right = vw - 56, top = inset + 24, bottom = vh - 24 - k * p.h;
       let tx = oTx, ty = oTy;
       // Keep a lead in front of the caret, so the pan happens in a few calm moves, not per key.
       if (cx > right) tx -= cx - (vw * 0.55);
       else if (cx < left) tx += left + vw * 0.1 - cx;
       if (cy > bottom) ty -= cy - vh * 0.5;
       else if (cy < top) ty += top + vh * 0.2 - cy;
-      tx = clamp(tx, L0, W, vw); ty = clamp(ty, T0, H, vh);
+      tx = clamp(tx, L0, W, vw, 0); ty = clamp(ty, T0, H, vh, inset);
       if (Math.abs(tx - oTx) < 1 && Math.abs(ty - oTy) < 1) return;
       app.dataset.demoTx = String(tx); app.dataset.demoTy = String(ty);
       app.style.transition = 'transform 520ms cubic-bezier(.3,.6,.25,1)';
@@ -677,13 +1177,14 @@ export async function zoomTo(page: Page, selector: Target, scale = 1.5): Promise
     return next;
   }, {
     root: s?.opts.root ?? 'body', stage: STAGE, box, scale, cursor: { x: s?.x ?? 0, y: s?.y ?? 0 }, ms: ZOOM_MS,
-    target: handle,
+    target: handle, inset: s?.inset ?? 0,
   });
   await handle?.dispose();
   const t0 = Date.now();
   if (s && cur) {
     s.x = cur.x; s.y = cur.y; s.focus = cur.focus;
     await placeCaption(page, s); // during the zoom: a caption over the target moves away
+    await placeBadge(page, s); // and so does the role badge
   }
   await page.waitForTimeout(Math.max(0, (ZOOM_MS + 100) * SLOWMO - (Date.now() - t0)));
 }

@@ -4,7 +4,7 @@
 #   GIF  → GitHub READMEs, email, Slack, wherever <video> isn't allowed  (--gif)
 #
 # Usage: render-demo.sh [--gif] [--only <name>]
-# Env:   DEMO_MEDIA_DIR (default demo-out/media), DEMO_OUT_WIDTH (1280, max width; never upscales),
+# Env:   DEMO_RAW_DIR (default demo-out/raw, the captures), DEMO_MEDIA_DIR (default demo-out/media), DEMO_OUT_WIDTH (1280, max width; never upscales),
 #        DEMO_FPS (60, output frame rate), GIF_WIDTH (960), GIF_FPS (15)
 #
 # Slow-motion capture: a clip recorded with DEMO_SLOWMO=S (cue() writes S to
@@ -12,7 +12,7 @@
 # recorder become 25*S real frames per second; the MP4 is written at DEMO_FPS.
 set -euo pipefail
 
-RAW_DIR="demo-out/raw"
+RAW_DIR="${DEMO_RAW_DIR:-demo-out/raw}"
 OUT_DIR="${DEMO_MEDIA_DIR:-demo-out/media}"
 WANT_GIF=false
 ONLY=""

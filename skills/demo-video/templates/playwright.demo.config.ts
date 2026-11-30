@@ -65,7 +65,8 @@ export default defineConfig({
   retries: 0,
   reporter: 'list',
   timeout: 120_000 * SLOWMO,
-  outputDir: './demo-out/raw',
+  // Every run empties it: two people recording in one checkout give each other their own DEMO_RAW_DIR.
+  outputDir: process.env.DEMO_RAW_DIR ?? './demo-out/raw',
   projects: [
     { name: 'setup', testMatch: /auth\.setup\.ts/, use: shared },
     { name: 'demos', testMatch: '**/*.demo.ts', dependencies: ['setup'], use: { ...shared, storageState: STATE_PATH, video } },
