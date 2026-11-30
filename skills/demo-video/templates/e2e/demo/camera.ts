@@ -443,6 +443,18 @@ export async function glideTo(page: Page, selector: Target): Promise<void> {
   if (s) await moveCursor(page, s, box.x + box.width / 2, box.y + box.height / 2);
 }
 
+/**
+ * Ease the cursor to a viewport point (CSS px), with no target: park the finger off the
+ * text that the next zoom shows. A negative x or y counts from the right or bottom edge.
+ * The camera focus (what the caption keeps clear of) does not change.
+ */
+export async function glideToPoint(page: Page, x: number, y: number): Promise<void> {
+  const s = await ensure(page);
+  if (!s) return;
+  const v = await page.evaluate(() => ({ w: innerWidth, h: innerHeight }));
+  await moveCursor(page, s, x < 0 ? v.w + x : x, y < 0 ? v.h + y : y);
+}
+
 /** The tap: finger press + ripple at the tip (or the ripple alone for the arrow and dot). */
 export async function tap(page: Page): Promise<void> {
   await ensure(page);

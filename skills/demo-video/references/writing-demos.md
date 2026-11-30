@@ -8,6 +8,7 @@ From `e2e/demo/camera.ts` and `e2e/demo/timeline.ts`. Every `sel` is a CSS selec
 |---|---|---|
 | `mountCursor(page, opts?)` | Draws the cursor, caption and spotlight layers, and starts slow-motion capture | Call first; nothing is visible without it. `opts`: `accent`, `font`, `root`, `captionPosition` (`auto` default: bottom at >= 900 CSS px wide, top on phones; `top`; `bottom`), `cursor` (`finger` \| `arrow` \| `dot`, default `DEMO_CURSOR` or `finger`). After a page load the next helper re-mounts the layers, and the cursor comes back where it was |
 | `glideTo(page, sel)` | Eases the cursor to an element | Scrolls it into view first; moves on a slight arc, longer moves take longer |
+| `glideToPoint(page, x, y)` | Eases the cursor to a viewport point (CSS px; negative = from the right/bottom edge) | Parks the finger off the text the next zoom shows; the caption focus does not change |
 | `glideAndClick(page, sel, dwell = 350)` | Glides, rests on the target for `dwell` ms, taps, really clicks | |
 | `tap(page)` | The tap animation alone: finger press + ripple at the tip | |
 | `glideAndType(page, sel, text, delay = 70)` | Glides, clicks, types at a human pace | |
