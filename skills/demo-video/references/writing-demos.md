@@ -2,19 +2,19 @@
 
 ## Helpers
 
-From `e2e/demo/camera.ts` and `e2e/demo/timeline.ts`:
+From `e2e/demo/camera.ts` and `e2e/demo/timeline.ts`. Every `sel` is a CSS selector or a Playwright `Locator` (`page.getByRole(...)`, `row.getByRole('checkbox')`); the first match is used:
 
 | Helper | Does | Note |
 |---|---|---|
-| `mountCursor(page, opts?)` | Draws the cursor, caption and spotlight layers, and starts slow-motion capture | Call first; nothing is visible without it. `opts`: `accent`, `font`, `root`, `captionPosition`, `cursor` (`finger` \| `arrow` \| `dot`, default `DEMO_CURSOR` or `finger`). After a page load the next helper re-mounts the layers, and the cursor comes back where it was |
+| `mountCursor(page, opts?)` | Draws the cursor, caption and spotlight layers, and starts slow-motion capture | Call first; nothing is visible without it. `opts`: `accent`, `font`, `root`, `captionPosition` (`auto` default: bottom at >= 900 CSS px wide, top on phones; `top`; `bottom`), `cursor` (`finger` \| `arrow` \| `dot`, default `DEMO_CURSOR` or `finger`). After a page load the next helper re-mounts the layers, and the cursor comes back where it was |
 | `glideTo(page, sel)` | Eases the cursor to an element | Scrolls it into view first; moves on a slight arc, longer moves take longer |
 | `glideAndClick(page, sel, dwell = 350)` | Glides, rests on the target for `dwell` ms, taps, really clicks | |
 | `tap(page)` | The tap animation alone: finger press + ripple at the tip | |
 | `glideAndType(page, sel, text, delay = 70)` | Glides, clicks, types at a human pace | |
 | `typeHuman(page, text, delay = 70)` | Types into the focused element with uneven gaps and pauses after words | Deterministic, so re-records match. A finger cursor lifts off while the keyboard types |
-| `zoomTo(page, sel, scale = 1.5)` | Zooms toward an element (in the DOM, so it stays sharp) | Centres the element if it fits, else keeps its start edge on screen; never shows past the page edges; works on a scrolled page; the cursor rides along. On an input, textarea or contenteditable the caret camera pans to keep the caret on screen; any scale works |
+| `zoomTo(page, sel, scale = 1.5)` | Zooms toward an element (in the DOM, so it stays sharp) | Centres the element if it fits, else keeps its start edge on screen; never shows past the page edges; works on a scrolled page; the cursor rides along. A target inside a `position: fixed` layer (an app modal) zooms that layer instead of the root. On an input, textarea or contenteditable the caret camera pans to keep the caret on screen; any scale works |
 | `zoomOut(page)` | Back to 1× | |
-| `say(page, coach, hold)` | Coach-mark caption `{ step?, title, note? }` | `*term*` → accent-coloured key term; `null` hides it |
+| `say(page, coach, hold)` | Coach-mark caption `{ step?, title, note? }` | `*term*` → accent-coloured key term; `null` hides it. A caption that would cover the last glide or zoom target moves to the other edge (fade out, fade in). Wider and larger at >= 1200 CSS px |
 | `spotlight(page, sel)` | Rings the element and dims the rest | `null` clears it |
 | `beat(page, ms)` / `wait(page, ms)` | A held pause, in output time | Scales with `DEMO_SLOWMO`. Never use `page.waitForTimeout` in a spec |
 | `scrollPageTo(page, top, ms = 650)` | Smooth page scroll on the animation clock | Use it instead of `window.scrollTo({ behavior: 'smooth' })`, which does not slow down with slow-motion capture |
@@ -36,7 +36,11 @@ These cost hours the first time.
 6. **Phone viewports record soft.** Playwright records at CSS-pixel size under its viewport emulation, so a 430x932 viewport gives a 430-px clip whatever `deviceScaleFactor` says. Set `DEMO_SCALE=2` (see setup.md).
 7. **A zoomed field scrolls the page sideways.** The scaled page overflows the viewport (a 430-px phone page at 1.6x is 688 px wide), so when the caret of a field leaves the screen Chromium scrolls the whole document to reveal it, and the zoom is yanked sideways. `overflow: hidden` or `clip` on html/body does not stop this (the viewport still scrolls programmatically). `zoomTo` on an editable target therefore runs a caret camera: it pans the zoom (a smooth transform transition) to keep the caret on screen before the browser needs to reveal it, and undoes any page or ancestor scroll in the same frame. `DEMO_DEBUG=1` logs the proof.
 8. **Playwright records at 25 fps.** Its screencast recorder writes 25 frames per second at most, so a 60 fps render of a normal run just repeats frames. Slow-motion capture (`DEMO_SLOWMO`, default 3) records the run 3 times slower: CDP `Animation.setPlaybackRate(1/3)` slows every CSS animation, transition and Web Animation (the app's and the camera's), every camera wait is 3 times longer, and the render plays it back with `setpts=PTS/3` at 60 fps. Not slowed: the app's JS timers and requestAnimationFrame loops that read `performance.now()`, and native smooth scroll (use `scrollPageTo`). `page.clock` is not used, because faking timers can break app polling and auth refresh. A slow API call becomes 3 times shorter in the video, which is usually a bonus.
-9. **A typo shouldn't cost two minutes.** Helpers resolve selectors with an 8 s timeout, so a wrong selector fails fast instead of eating the 120 s test timeout.
+9. **A transformed root swallows the app's modals.** A transform on `body` makes it the containing block of every `position: fixed` child, so a modal opened on a scrolled page jumps up by the scroll offset (off screen) while zoomed. `zoomTo` on a target inside a fixed layer scales that layer, and `zoomOut` removes the transform from the root again. Still zoom out before a click that opens a modal.
+10. **Captions cover the thing you show.** At the top on a phone they hide the page header and status badges; at the top on a desktop they hide the app header. `captionPosition: 'auto'` puts them at the bottom centre on wide viewports, and every caption moves to the other edge when it would cover the current glide or zoom target.
+11. **Native `<select>` popups never show.** The OS draws them, not the page, so they are not in the screencast. Glide to the select, `tap()`, then `selectOption()`, and name the choice in the caption.
+12. **A collapsed sidebar group is "visible".** Its links stay in the DOM clipped to height 0: Playwright reports them visible, and a click waits forever. Check with `elementFromPoint` and open the group first.
+13. **A typo shouldn't cost two minutes.** Helpers resolve selectors with an 8 s timeout, so a wrong selector fails fast instead of eating the 120 s test timeout.
 
 ## A demo that edits real data must put it back
 

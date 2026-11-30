@@ -31,9 +31,9 @@ mkdir -p "$OUT_DIR"
 found=0
 
 while IFS= read -r -d '' webm; do
-  # Playwright names the folder "<file>.(demo|public).ts-<test-title>-<hash>[-<project>]". Keep the title.
+  # Playwright names the folder "<file>.(demo|public|desktop).ts-<test-title>-<hash>[-<project>]". Keep the title.
   name=$(basename "$(dirname "$webm")" \
-    | sed -E 's/^.*\.(demo|public)\.ts-//; s/-(demos|public)$//; s/-[a-f0-9]{5,}$//; s/-(demos|public)$//' \
+    | sed -E 's/^.*\.(demo|public|desktop)\.ts-//; s/-(demos|public|desktop)$//; s/-[a-f0-9]{5,}$//; s/-(demos|public|desktop)$//' \
     | tr '[:upper:] ' '[:lower:]-')
   [[ -z "$name" ]] && name="demo"
   [[ -n "$ONLY" && "$name" != "$ONLY" ]] && continue

@@ -15,6 +15,7 @@ for (const line of fs.existsSync('.env.local') ? fs.readFileSync('.env.local', '
  *
  *   *.demo.ts    need a login (run after auth.setup.ts)
  *   *.public.ts  don't (landing pages, docs, public apps)
+ *   *.desktop.ts need a login, recorded at a desktop size (the `desktop` project)
  */
 
 const BASE_URL = process.env.DEMO_BASE_URL ?? 'http://localhost:3000';
@@ -37,6 +38,19 @@ const hidpi = SCALE > 1
 const video = { mode: 'on' as const, size: { width: SIZE.width * SCALE, height: SIZE.height * SCALE } };
 const shared = { baseURL: BASE_URL, ...(SCALE > 1 ? hidpi : { viewport: SIZE, deviceScaleFactor: 2 }) };
 
+// The desktop project: *.desktop.ts specs at a fixed desktop size, next to the env-sized
+// `demos` project (a phone, say). DEMO_DESKTOP_SCALE renders more device pixels than CSS
+// pixels, so zoomed text stays sharp: 1920x1080 CSS at 4/3 records 2560x1440.
+const DESK = { width: Number(process.env.DEMO_DESKTOP_WIDTH ?? 1920), height: Number(process.env.DEMO_DESKTOP_HEIGHT ?? 1080) };
+const DESK_SCALE = Number(process.env.DEMO_DESKTOP_SCALE ?? 4 / 3);
+const desktop = {
+  baseURL: BASE_URL,
+  ...(DESK_SCALE !== 1
+    ? { viewport: null, launchOptions: { args: [`--force-device-scale-factor=${DESK_SCALE}`, `--window-size=${DESK.width},${DESK.height}`] } }
+    : { viewport: DESK }),
+  video: { mode: 'on' as const, size: { width: Math.round(DESK.width * DESK_SCALE), height: Math.round(DESK.height * DESK_SCALE) } },
+};
+
 export default defineConfig({
   testDir: './e2e/demo',
   fullyParallel: false,
@@ -49,6 +63,7 @@ export default defineConfig({
     { name: 'setup', testMatch: /auth\.setup\.ts/, use: shared },
     { name: 'demos', testMatch: '**/*.demo.ts', dependencies: ['setup'], use: { ...shared, storageState: STATE_PATH, video } },
     { name: 'public', testMatch: '**/*.public.ts', use: { ...shared, video } },
+    { name: 'desktop', testMatch: '**/*.desktop.ts', dependencies: ['setup'], use: { ...desktop, storageState: STATE_PATH, actionTimeout: 15_000 * SLOWMO } },
   ],
   // Starts your dev server if it isn't running. Set DEMO_DEV_COMMAND, or DEMO_BASE_URL to a live URL.
   webServer: process.env.DEMO_DEV_COMMAND

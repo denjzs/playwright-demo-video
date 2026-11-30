@@ -1,4 +1,4 @@
-import type { CDPSession, Page } from '@playwright/test';
+import type { CDPSession, Locator, Page } from '@playwright/test';
 
 import { SLOWMO } from './timeline';
 
@@ -41,14 +41,31 @@ export interface CameraOptions {
    * render, so stay on `body`.
    */
   root?: string;
-  /** Where the caption sits. */
-  captionPosition?: 'bottom' | 'top';
+  /**
+   * Where the caption sits, centred. 'auto' (default): bottom on wide viewports (>= 900 CSS px,
+   * where the app's header and sidebar live at the top and left), top on phones (where the
+   * bottom has the keyboard and the action buttons). Whatever the edge, a caption that would
+   * cover the element the camera is on (the last glide or zoom target) moves to the other edge.
+   */
+  captionPosition?: 'auto' | 'bottom' | 'top';
   /** Cursor look. Default: DEMO_CURSOR, else 'finger'. */
   cursor?: CursorStyle;
 }
 
-interface PageState { opts: Required<CameraOptions>; x: number; y: number; cdp?: CDPSession }
+type Box = { x: number; y: number; width: number; height: number };
+interface PageState {
+  opts: Required<CameraOptions>; x: number; y: number; cdp?: CDPSession;
+  /** What the camera is on (viewport px): the caption keeps clear of it. */
+  focus?: Box;
+  /** The caption's current edge. */
+  edge?: 'top' | 'bottom';
+}
 const STATE = new WeakMap<Page, PageState>();
+
+/** A CSS selector or a Playwright locator (getByRole, getByLabel, ...). The first match is used. */
+export type Target = string | Locator;
+const locate = (page: Page, t: Target): Locator => (typeof t === 'string' ? page.locator(t) : t).first();
+const describe = (t: Target): string => (typeof t === 'string' ? t : t.toString());
 
 /** A pause in output time: S times longer on the wall clock while slow-motion capture is on. */
 export async function wait(page: Page, ms: number): Promise<void> {
@@ -82,7 +99,6 @@ const CURSORS: Record<CursorStyle, { html: string; w: number; h: number; tipX: n
 };
 
 function css(o: Required<CameraOptions>): string {
-  const edge = o.captionPosition === 'top' ? 'top: 44px;' : 'bottom: 44px;';
   const c = CURSORS[o.cursor];
   return `
     :root { --demo-accent: ${o.accent}; }
@@ -120,7 +136,7 @@ function css(o: Required<CameraOptions>): string {
       0% { opacity: .9; transform: scale(.15); } 100% { opacity: 0; transform: scale(1.25); }
     }
     #${STAGE}-cap {
-      position: fixed; left: 50%; ${edge} z-index: 2147483647;
+      position: fixed; left: 50%; z-index: 2147483647;
       transform: translate(-50%, 14px);
       box-sizing: border-box; width: max-content; max-width: min(460px, calc(100vw - 32px));
       padding: 18px 20px;
@@ -130,7 +146,17 @@ function css(o: Required<CameraOptions>): string {
       font-family: ${o.font};
       opacity: 0; transition: opacity .35s ease, transform .35s ease;
     }
+    #${STAGE}-cap.__top { top: 44px; }
+    #${STAGE}-cap.__bottom { bottom: 44px; }
     #${STAGE}-cap.__on { opacity: 1; transform: translate(-50%, 0); }
+    /* Desktop: a wider, larger caption, read from across a room or in a shrunk-down embed. */
+    @media (min-width: 1200px) {
+      #${STAGE}-cap { max-width: 760px; padding: 22px 30px; border-radius: 18px; }
+      #${STAGE}-cap.__bottom { bottom: 48px; }
+      #${STAGE}-cap .__eyebrow { font-size: 13px; margin-bottom: 8px; }
+      #${STAGE}-cap .__title { font-size: 25px; }
+      #${STAGE}-cap .__note { font-size: 18.5px; margin-top: 7px; }
+    }
     #${STAGE}-cap .__eyebrow {
       display: block; margin-bottom: 7px; color: var(--demo-accent);
       font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
@@ -151,7 +177,7 @@ function css(o: Required<CameraOptions>): string {
     #${STAGE}-spot.__on { opacity: 1; }
     /* No permanent will-change/transform on the root: either one makes it the containing
      * block of position:fixed children, so app modals and sheets would land in the wrong place. */
-    ${o.root}.${STAGE}-zooming { transition: transform ${ZOOM_MS}ms cubic-bezier(.4,0,.2,1); }
+    .${STAGE}-zooming { transition: transform ${ZOOM_MS}ms cubic-bezier(.4,0,.2,1); }
   `;
 }
 
@@ -167,7 +193,7 @@ async function applySlowmo(page: Page, s: PageState): Promise<void> {
 
 async function inject(page: Page, s: PageState): Promise<void> {
   await applySlowmo(page, s);
-  await page.evaluate(({ stage, style, x, y, hand }) => {
+  await page.evaluate(({ stage, style, x, y, hand, edge }) => {
     if (!document.getElementById(`${stage}-style`)) {
       const tag = document.createElement('style');
       tag.id = `${stage}-style`;
@@ -182,9 +208,10 @@ async function inject(page: Page, s: PageState): Promise<void> {
         el.innerHTML = `<div class="__ripple"></div><div class="__hand">${hand}</div>`;
         el.style.transform = `translate(${x}px, ${y}px)`;
       }
+      if (id === 'cap') el.classList.add(edge === 'top' ? '__top' : '__bottom');
       document.documentElement.appendChild(el);
     }
-  }, { stage: STAGE, style: css(s.opts), x: s.x, y: s.y, hand: CURSORS[s.opts.cursor].html });
+  }, { stage: STAGE, style: css(s.opts), x: s.x, y: s.y, hand: CURSORS[s.opts.cursor].html, edge: s.edge ?? preferredEdge(s, 1280) });
 }
 
 export async function mountCursor(page: Page, opts: CameraOptions = {}): Promise<void> {
@@ -198,13 +225,14 @@ export async function mountCursor(page: Page, opts: CameraOptions = {}): Promise
       accent: opts.accent ?? '#6C5CE7',
       font: opts.font ?? 'Inter, ui-sans-serif, system-ui, sans-serif',
       root: opts.root ?? 'body',
-      captionPosition: opts.captionPosition ?? 'bottom',
+      captionPosition: opts.captionPosition ?? 'auto',
       cursor,
     },
     x: prev?.x ?? vp.width / 2,
     y: prev?.y ?? vp.height / 2,
     cdp: prev?.cdp,
   };
+  s.edge = preferredEdge(s, vp.width);
   STATE.set(page, s);
   await inject(page, s);
 }
@@ -226,25 +254,74 @@ export interface Coach {
   note?: string;
 }
 
-/** Show a coach-mark caption and hold it for `hold` ms. Pass `null` to hide it. */
-export async function say(page: Page, coach: Coach | null, hold = 0): Promise<void> {
-  await ensure(page);
-  await page.evaluate(({ stage, coach }) => {
+function preferredEdge(s: PageState, width: number): 'top' | 'bottom' {
+  const p = s.opts.captionPosition;
+  return p === 'auto' ? (width >= 900 ? 'bottom' : 'top') : p;
+}
+
+/**
+ * Put the caption on its preferred edge, or on the other one if it would cover what the camera
+ * is on. A visible caption that has to move fades out and back in on the new edge.
+ */
+async function placeCaption(page: Page, s: PageState): Promise<void> {
+  const r = await page.evaluate(({ stage, focus, pref }) => {
+    const cap = document.getElementById(`${stage}-cap`);
+    if (!cap) return null;
+    const vh = innerHeight, gap = 44, m = 12;
+    const h = cap.offsetHeight, w = cap.offsetWidth, left = (innerWidth - w) / 2;
+    const rectAt = (e: string) => ({ top: e === 'top' ? gap : vh - gap - h, bottom: e === 'top' ? gap + h : vh - gap });
+    const covers = (e: string) => {
+      if (!focus || !h) return false;
+      const c = rectAt(e);
+      return focus.x < left + w + m && focus.x + focus.width > left - m && focus.y < c.bottom + m && focus.y + focus.height > c.top - m;
+    };
+    const other = pref === 'top' ? 'bottom' : 'top';
+    const edge = covers(pref) && !covers(other) ? other : pref;
+    const now = cap.classList.contains('__top') ? 'top' : 'bottom';
+    return { edge, now, on: cap.classList.contains('__on') };
+  }, { stage: STAGE, focus: s.focus ?? null, pref: preferredEdge(s, await page.evaluate(() => innerWidth)) });
+  if (!r) return;
+  s.edge = r.edge as 'top' | 'bottom';
+  if (r.edge === r.now) return;
+  if (r.on) {
+    await page.evaluate(stage => document.getElementById(`${stage}-cap`)?.classList.remove('__on'), STAGE);
+    await wait(page, 380);
+  }
+  await page.evaluate(({ stage, edge, on }) => {
     const cap = document.getElementById(`${stage}-cap`);
     if (!cap) return;
-    if (coach === null) { cap.classList.remove('__on'); return; }
+    cap.style.transition = 'none'; // jump edges while invisible
+    cap.classList.toggle('__top', edge === 'top');
+    cap.classList.toggle('__bottom', edge !== 'top');
+    void cap.offsetWidth;
+    cap.style.transition = '';
+    if (on) cap.classList.add('__on');
+  }, { stage: STAGE, edge: r.edge, on: r.on });
+}
+
+/** Show a coach-mark caption and hold it for `hold` ms. Pass `null` to hide it. */
+export async function say(page: Page, coach: Coach | null, hold = 0): Promise<void> {
+  const s = await ensure(page);
+  const on = await page.evaluate(({ stage, coach }) => {
+    const cap = document.getElementById(`${stage}-cap`);
+    if (!cap) return false;
+    if (coach === null) { cap.classList.remove('__on'); return false; }
     const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/\*(.+?)\*/g, '<b>$1</b>');
     cap.innerHTML =
       (coach.step ? `<span class="__eyebrow">${esc(coach.step)}</span>` : '') +
       `<span class="__title">${esc(coach.title)}</span>` +
       (coach.note ? `<span class="__note">${esc(coach.note)}</span>` : '');
-    cap.classList.add('__on');
+    return true;
   }, { stage: STAGE, coach });
+  if (on) {
+    if (s) await placeCaption(page, s); // measured with the new text, before it shows
+    await page.evaluate(stage => document.getElementById(`${stage}-cap`)?.classList.add('__on'), STAGE);
+  }
   await wait(page, hold || 400);
 }
 
 /** Ring an element and dim everything else. Pass `null` to clear it. */
-export async function spotlight(page: Page, selector: string | null): Promise<void> {
+export async function spotlight(page: Page, selector: Target | null): Promise<void> {
   await ensure(page);
   if (selector === null) {
     await page.evaluate(({ stage }) => document.getElementById(`${stage}-spot`)?.classList.remove('__on'), { stage: STAGE });
@@ -294,8 +371,8 @@ export async function scrollPageTo(page: Page, top: number, ms = 650): Promise<v
  * Scrolls the element into view first (smoothly), so the cursor goes where the click will
  * land (Playwright would scroll on click anyway, after the cursor already went off-screen).
  */
-async function boxOf(page: Page, selector: string) {
-  const el = page.locator(selector).first();
+async function boxOf(page: Page, selector: Target) {
+  const el = locate(page, selector);
   await el.waitFor({ state: 'visible', timeout: 8000 });
   if (!(await isZoomed(page))) {
     const target = await el.evaluate(n => {
@@ -307,13 +384,12 @@ async function boxOf(page: Page, selector: string) {
     await el.scrollIntoViewIfNeeded({ timeout: 8000 });
   }
   const b = await el.boundingBox();
-  if (!b) throw new Error(`no bounding box for ${selector}`);
+  if (!b) throw new Error(`no bounding box for ${describe(selector)}`);
   return b;
 }
 
 async function isZoomed(page: Page): Promise<boolean> {
-  const root = STATE.get(page)?.opts.root ?? 'body';
-  return page.evaluate(r => !!(document.querySelector(r) as HTMLElement | null)?.dataset.demoZoom, root);
+  return page.evaluate(() => !!document.querySelector('[data-demo-zoom]'));
 }
 
 /** The cursor's spot as the page last left it (caret-follow pans move it in the page). */
@@ -360,9 +436,10 @@ async function moveCursor(page: Page, s: PageState, x: number, y: number): Promi
 }
 
 /** Ease the cursor to the centre of an element. */
-export async function glideTo(page: Page, selector: string): Promise<void> {
+export async function glideTo(page: Page, selector: Target): Promise<void> {
   const s = await ensure(page);
   const box = await boxOf(page, selector);
+  if (s) s.focus = box;
   if (s) await moveCursor(page, s, box.x + box.width / 2, box.y + box.height / 2);
 }
 
@@ -382,12 +459,12 @@ export async function tap(page: Page): Promise<void> {
  * Glide to an element, rest on it for `dwell` ms (people look before they click),
  * tap, then really click it.
  */
-export async function glideAndClick(page: Page, selector: string, dwell = 350): Promise<void> {
+export async function glideAndClick(page: Page, selector: Target, dwell = 350): Promise<void> {
   await glideTo(page, selector);
   await wait(page, dwell);
   await tap(page);
   await wait(page, 150); // the click lands at the deepest point of the press
-  await page.locator(selector).first().click();
+  await locate(page, selector).click();
   await wait(page, 450);
 }
 
@@ -411,7 +488,7 @@ export async function typeHuman(page: Page, text: string, delay = 70): Promise<v
 }
 
 /** Glide to an input, click it and type at a human pace. */
-export async function glideAndType(page: Page, selector: string, text: string, delay = 70): Promise<void> {
+export async function glideAndType(page: Page, selector: Target, text: string, delay = 70): Promise<void> {
   await glideAndClick(page, selector);
   await typeHuman(page, text, delay);
   await wait(page, 300);
@@ -425,19 +502,32 @@ export async function glideAndType(page: Page, selector: string, text: string, d
  * never slides past its own edges, and it works on a scrolled page. The cursor rides along,
  * so it still points at the same thing.
  *
+ * A target inside a position:fixed layer (an app modal, a sheet) zooms that layer, not the root:
+ * a transformed root would become the containing block of the fixed layer and move it off screen.
+ *
  * Editable targets (input, textarea, contenteditable) get a caret camera while zoomed: the
  * zoom pans smoothly to keep the caret on screen, and the browser's own caret reveal (which
  * would scroll the page sideways, because the scaled page overflows the viewport) is undone
  * before it paints. So any field can zoom as far as you like; nothing is capped.
  */
-export async function zoomTo(page: Page, selector: string, scale = 1.5): Promise<void> {
+export async function zoomTo(page: Page, selector: Target, scale = 1.5): Promise<void> {
   const s = await ensure(page);
   const box = await boxOf(page, selector);
   if (s) await syncCursor(page, s);
-  const handle = await page.locator(selector).first().elementHandle();
+  const handle = await locate(page, selector).elementHandle();
   const cur = await page.evaluate(({ root, stage, box, scale, cursor, ms, target }) => {
-    const app = document.querySelector(root) as HTMLElement | null;
+    // What to scale: the layer that is already zoomed; else the target's position:fixed layer
+    // (a modal, a sheet, a viewer), which a transformed root would knock out of the viewport
+    // (a transform makes the root the containing block of fixed children); else the root.
+    const fixedLayer = (n: Element | null) => {
+      for (let a = n; a && a !== document.body && a !== document.documentElement; a = a.parentElement) {
+        if (getComputedStyle(a).position === 'fixed') return a as HTMLElement;
+      }
+      return null;
+    };
+    const app = (document.querySelector('[data-demo-zoom]') ?? fixedLayer(target as Element | null) ?? document.querySelector(root)) as HTMLElement | null;
     if (!app) return null;
+    if (!app.dataset.demoZoom) app.dataset.demoOrig = app.style.transform;
     const vw = window.innerWidth, vh = window.innerHeight, m = 16;
     const oldS = Number(app.dataset.demoS ?? 1), oldTx = Number(app.dataset.demoTx ?? 0), oldTy = Number(app.dataset.demoTy ?? 0);
     const r = app.getBoundingClientRect();
@@ -454,7 +544,11 @@ export async function zoomTo(page: Page, selector: string, scale = 1.5): Promise
     const ty = clamp(place(eh, vh) - T0 - scale * ey, T0, H, vh);
     // Where the cursor's page point lands after the zoom.
     const px = (cursor.x - r.left) / oldS, py = (cursor.y - r.top) / oldS;
-    const next = { x: L0 + tx + scale * px, y: T0 + ty + scale * py };
+    const next = {
+      x: L0 + tx + scale * px, y: T0 + ty + scale * py,
+      // Where the target lands: the caption keeps clear of it.
+      focus: { x: L0 + tx + scale * ex, y: T0 + ty + scale * ey, width: scale * ew, height: scale * eh },
+    };
     app.classList.add(`${stage}-zooming`);
     app.style.transformOrigin = '0 0';
     app.dataset.demoZoom = '1';
@@ -574,16 +668,20 @@ export async function zoomTo(page: Page, selector: string, scale = 1.5): Promise
     target: handle,
   });
   await handle?.dispose();
-  if (s && cur) { s.x = cur.x; s.y = cur.y; }
-  await wait(page, ZOOM_MS + 100);
+  const t0 = Date.now();
+  if (s && cur) {
+    s.x = cur.x; s.y = cur.y; s.focus = cur.focus;
+    await placeCaption(page, s); // during the zoom: a caption over the target moves away
+  }
+  await page.waitForTimeout(Math.max(0, (ZOOM_MS + 100) * SLOWMO - (Date.now() - t0)));
 }
 
 export async function zoomOut(page: Page): Promise<void> {
   const s = await ensure(page);
   if (s) await syncCursor(page, s);
-  const cur = await page.evaluate(({ root, stage, cursor, ms }) => {
+  const cur = await page.evaluate(({ root, stage, cursor, ms, focus }) => {
     const caret = (window as any).__demoFollow?.stop() ?? null;
-    const app = document.querySelector(root) as HTMLElement | null;
+    const app = (document.querySelector('[data-demo-zoom]') ?? document.querySelector(root)) as HTMLElement | null;
     if (!app?.dataset.demoZoom) return null;
     const oldS = Number(app.dataset.demoS ?? 1), oldTx = Number(app.dataset.demoTx ?? 0), oldTy = Number(app.dataset.demoTy ?? 0);
     const r = app.getBoundingClientRect();
@@ -597,9 +695,12 @@ export async function zoomOut(page: Page): Promise<void> {
         { duration: ms, easing: 'cubic-bezier(.4,0,.2,1)' });
       c.style.transform = `translate(${next.x}px, ${next.y}px)`;
     }
-    return { ...next, caret };
-  }, { root: s?.opts.root ?? 'body', stage: STAGE, cursor: { x: s?.x ?? 0, y: s?.y ?? 0 }, ms: ZOOM_MS });
-  if (s && cur) { s.x = cur.x; s.y = cur.y; }
+    const back = focus && {
+      x: L0 + (focus.x - r.left) / oldS, y: T0 + (focus.y - r.top) / oldS, width: focus.width / oldS, height: focus.height / oldS,
+    };
+    return { ...next, caret, focus: back };
+  }, { root: s?.opts.root ?? 'body', stage: STAGE, cursor: { x: s?.x ?? 0, y: s?.y ?? 0 }, ms: ZOOM_MS, focus: s?.focus ?? null });
+  if (s && cur) { s.x = cur.x; s.y = cur.y; s.focus = cur.focus ?? undefined; }
   if (cur?.caret && process.env.DEMO_DEBUG) {
     console.log(`[camera] caret camera: ${cur.caret.undone} browser scroll(s) undone, `
       + `max page offset at paint ${cur.caret.maxPaintedOffset}px over ${cur.caret.frames} frames`);
@@ -607,14 +708,14 @@ export async function zoomOut(page: Page): Promise<void> {
   await wait(page, ZOOM_MS + 100);
   // Drop the identity transform too: any transform makes the root a containing block for
   // position:fixed children, which breaks the app's own modals and bottom sheets.
-  await page.evaluate(({ root, stage }) => {
-    const app = document.querySelector(root) as HTMLElement | null;
+  await page.evaluate(({ stage }) => {
+    const app = document.querySelector('[data-demo-zoom]') as HTMLElement | null;
     if (!app) return;
     app.classList.remove(`${stage}-zooming`);
-    app.style.transform = '';
+    app.style.transform = app.dataset.demoOrig ?? '';
     app.style.transformOrigin = '';
-    delete app.dataset.demoZoom; delete app.dataset.demoS; delete app.dataset.demoTx; delete app.dataset.demoTy;
-  }, { root: s?.opts.root ?? 'body', stage: STAGE });
+    delete app.dataset.demoZoom; delete app.dataset.demoS; delete app.dataset.demoTx; delete app.dataset.demoTy; delete app.dataset.demoOrig;
+  }, { stage: STAGE });
 }
 
 /** A held pause, so the viewer can read what just happened. Resist the urge to skip these. */

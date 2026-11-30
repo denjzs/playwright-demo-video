@@ -62,7 +62,7 @@ Iterate on one demo: `npx playwright test --config playwright.demo.config.ts --g
 
 ## Writing a demo
 
-One file per demo: `e2e/demo/<name>.demo.ts` (needs login, so it runs after `auth.setup.ts`) or `<name>.public.ts` (no login). The test title, kebab-cased, becomes the file name, and `cue()`/`cut()` must use that same name.
+One file per demo: `e2e/demo/<name>.demo.ts` (needs login, so it runs after `auth.setup.ts`) or `<name>.public.ts` (no login), or `<name>.desktop.ts` (login, recorded by the `desktop` project at 1920x1080 CSS, 2560x1440 pixels; render with `DEMO_OUT_WIDTH=2560`). The test title, kebab-cased, becomes the file name, and `cue()`/`cut()` must use that same name.
 
 ```ts
 import { test } from '@playwright/test';
