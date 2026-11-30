@@ -31,7 +31,9 @@ Put these in `.env.local` (read by the config, so no dotenv needed):
 | `DEMO_EMAIL` / `DEMO_PASSWORD` | none | A real demo account. Never commit these |
 | `DEMO_LOGIN_PATH` | `/login` | |
 | `DEMO_MEDIA_DIR` | `demo-out/media` | e.g. `public/docs-media`, so assets land where your site serves them |
-| `DEMO_WIDTH` / `DEMO_HEIGHT` | `1280` / `800` | Use `1080`/`1920` for vertical (9:16) social clips |
+| `DEMO_WIDTH` / `DEMO_HEIGHT` | `1280` / `800` | Use `1080`/`1920` for vertical (9:16) social clips, `430`/`932` for a phone |
+| `DEMO_SCALE` | `1` | `2` records every device pixel (Chromium renders at 2x via `--force-device-scale-factor`, no viewport emulation). Use it for phone viewports |
+| `DEMO_OUT_WIDTH` | `1280` | Max MP4 width in `render-demo.sh`; it never upscales |
 
 ## .gitignore
 

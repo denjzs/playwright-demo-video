@@ -21,8 +21,19 @@ const BASE_URL = process.env.DEMO_BASE_URL ?? 'http://localhost:3000';
 const SIZE = { width: Number(process.env.DEMO_WIDTH ?? 1280), height: Number(process.env.DEMO_HEIGHT ?? 800) };
 const STATE_PATH = path.join(__dirname, 'e2e/demo/.auth/state.json');
 
-const shared = { baseURL: BASE_URL, viewport: SIZE, deviceScaleFactor: 2 };
-const video = { mode: 'on' as const, size: SIZE };
+// Playwright's video is captured at CSS-pixel size under its viewport emulation: a 430x932
+// phone viewport gives a 430-px-wide clip whatever deviceScaleFactor or recordVideo.size say.
+// DEMO_SCALE=2 makes Chromium itself render at 2x (no viewport emulation, the window is the
+// viewport), so the video keeps every device pixel: 860x1864 for that phone. Chromium only.
+const SCALE = Number(process.env.DEMO_SCALE ?? 1);
+const hidpi = SCALE > 1
+  ? {
+      viewport: null,
+      launchOptions: { args: [`--force-device-scale-factor=${SCALE}`, `--window-size=${SIZE.width},${SIZE.height}`] },
+    }
+  : {};
+const video = { mode: 'on' as const, size: { width: SIZE.width * SCALE, height: SIZE.height * SCALE } };
+const shared = { baseURL: BASE_URL, ...(SCALE > 1 ? hidpi : { viewport: SIZE, deviceScaleFactor: 2 }) };
 
 export default defineConfig({
   testDir: './e2e/demo',

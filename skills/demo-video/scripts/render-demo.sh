@@ -4,7 +4,8 @@
 #   GIF  → GitHub READMEs, email, Slack, wherever <video> isn't allowed  (--gif)
 #
 # Usage: render-demo.sh [--gif] [--only <name>]
-# Env:   DEMO_MEDIA_DIR (default demo-out/media), GIF_WIDTH (960), GIF_FPS (15)
+# Env:   DEMO_MEDIA_DIR (default demo-out/media), DEMO_OUT_WIDTH (1280, max width; never upscales),
+#        GIF_WIDTH (960), GIF_FPS (15)
 set -euo pipefail
 
 RAW_DIR="demo-out/raw"
@@ -50,7 +51,7 @@ while IFS= read -r -d '' webm; do
 
   # yuv420p + faststart: the two flags people forget, and then "it won't play in Safari".
   ffmpeg -y -loglevel error "${args[@]}" -i "$webm" \
-    -vf "fps=30,scale=1280:-2" \
+    -vf "fps=30,scale='min(iw,${DEMO_OUT_WIDTH:-1280})':-2" \
     -c:v libx264 -profile:v high -pix_fmt yuv420p -crf 23 -preset slow \
     -movflags +faststart -an "$OUT_DIR/$name.mp4"
   echo "   $OUT_DIR/$name.mp4  ($(du -h "$OUT_DIR/$name.mp4" | cut -f1))"
