@@ -172,6 +172,9 @@ function css(o: Required<CameraOptions>, inset: number): string {
     #${STAGE}-badge.__on { opacity: 1; }
     #${STAGE}-badge.__hid { opacity: 0; }
     #${STAGE}-badge b { font-weight: 750; }
+    /* Compact form: only the dot, when no corner has room for the whole pill. */
+    #${STAGE}-badge.__mini { padding: 0; width: 24px; height: 24px; gap: 0; justify-content: center; }
+    #${STAGE}-badge.__mini > span:not(.__dot) { display: none; }
     #${STAGE}-badge .__dot { width: 8px; height: 8px; border-radius: 50%; background: var(--demo-accent); box-shadow: 0 0 0 2px rgba(255,255,255,.92); }
     #${STAGE}-badge.__tl { top: calc(var(--demo-inset) + 10px); left: 10px; }
     #${STAGE}-badge.__tr { top: calc(var(--demo-inset) + 10px); right: 10px; }
@@ -334,7 +337,9 @@ async function applySlowmo(page: Page, s: PageState): Promise<void> {
 interface LayerCfg {
   stage: string; style: string; hand: string; bar: boolean; host: string;
   x: number; y: number; edge: 'top' | 'bottom';
-  badge: { html: string; corner: string } | null;
+  /** Top band the address bar takes, CSS px. */
+  inset: number;
+  badge: { html: string; corner: string; mini?: boolean } | null;
   card: string | null;
   /** Init script: take the state the previous document saved in window.name (or do nothing). */
   fromName: boolean;
@@ -380,7 +385,7 @@ function layers(cfg: LayerCfg): void {
     const badge = make('badge');
     if (badge) {
       badge.className = `__${cfg.badge?.corner ?? 'bl'}`;
-      if (cfg.badge) { badge.innerHTML = cfg.badge.html; badge.classList.add('__on'); }
+      if (cfg.badge) { badge.innerHTML = cfg.badge.html; badge.classList.add('__on'); if (cfg.badge.mini) badge.classList.add('__mini'); }
     }
     const cursor = make('cursor');
     if (cursor) {
@@ -397,6 +402,128 @@ function layers(cfg: LayerCfg): void {
     }
     if (w.__demoBoot) return;
     w.__demoBoot = true;
+    const ours = (n: Node) => (n instanceof Element ? n : n.parentElement)?.closest(`[id^="${st}-"]`);
+
+    // Where a rect of the page lands when the running zoom or caret pan ends: the zoom root's
+    // dataset holds the target transform, getComputedStyle the animated one (origin 0 0).
+    const finalMap = (el: Element) => {
+      const app = d.querySelector('[data-demo-zoom]') as HTMLElement | null;
+      if (!app || !app.contains(el)) return (q: DOMRect) => ({ x: q.left, y: q.top, width: q.width, height: q.height });
+      const r = app.getBoundingClientRect();
+      const mt = getComputedStyle(app).transform.match(/matrix\(([^)]+)\)/);
+      const [a, , , dd, e, f] = mt ? mt[1].split(',').map(Number) : [1, 0, 0, 1, 0, 0];
+      const s = Number(app.dataset.demoS ?? 1), tx = Number(app.dataset.demoTx ?? 0), ty = Number(app.dataset.demoTy ?? 0);
+      const L = r.left - e, T = r.top - f;
+      return (q: DOMRect) => ({
+        x: L + tx + s * (q.left - r.left) / a, y: T + ty + s * (q.top - r.top) / dd,
+        width: q.width * s / a, height: q.height * s / dd,
+      });
+    };
+    type R = { x: number; y: number; width: number; height: number };
+    // The page titles on screen (h1, h2, role=heading level 1-2), where they will be after a running zoom.
+    w.__demoHeadings = (): (R & { main: boolean })[] => {
+      const vh = innerHeight, out: (R & { main: boolean })[] = [];
+      for (const h of Array.from(d.querySelectorAll('h1, h2, [role="heading"][aria-level="1"], [role="heading"][aria-level="2"]'))) {
+        if (ours(h) || !(h.textContent ?? '').trim()) continue;
+        if ((h as any).checkVisibility && !(h as any).checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+        const q = finalMap(h)(h.getBoundingClientRect());
+        if (q.width < 1 || q.height < 1 || q.y + q.height <= cfg.inset || q.y >= vh || q.x + q.width <= 0 || q.x >= innerWidth) continue;
+        out.push({ ...q, main: h.tagName === 'H1' || h.getAttribute('aria-level') === '1' });
+      }
+      return out;
+    };
+    // Is there content in rect r (viewport px): an image, a control, a link or text that is on top there?
+    const CONTENT = 'img, video, canvas, svg, picture, input, textarea, select, button, a[href], [role="button"], [role="img"], [role="checkbox"], [role="switch"]';
+    w.__demoContent = (r: R): boolean => {
+      const vis = (el: Element, q: R) => {
+        const x0 = Math.max(q.x, r.x), x1 = Math.min(q.x + q.width, r.x + r.width);
+        const y0 = Math.max(q.y, r.y), y1 = Math.min(q.y + q.height, r.y + r.height);
+        if (x1 <= x0 || y1 <= y0) return false;
+        if (d.querySelector('[data-demo-zoom]')) return true; // mid-zoom the hit test sees the old layout: trust the geometry
+        for (const [fx, fy] of [[.5, .5], [.15, .15], [.85, .85], [.15, .85], [.85, .15]]) {
+          const t = d.elementFromPoint(x0 + (x1 - x0) * fx, y0 + (y1 - y0) * fy);
+          if (t && !ours(t) && (t === el || el.contains(t) || t.contains(el))) return true;
+        }
+        return false;
+      };
+      for (const el of Array.from(d.body?.querySelectorAll(CONTENT) ?? [])) {
+        if (ours(el)) continue;
+        if (vis(el, finalMap(el)(el.getBoundingClientRect()))) return true;
+      }
+      const tw = d.createTreeWalker(d.body ?? root, NodeFilter.SHOW_TEXT);
+      const rg = d.createRange();
+      for (let n = tw.nextNode(); n; n = tw.nextNode()) {
+        const p = n.parentElement;
+        if (!p || !(n.nodeValue ?? '').trim() || ours(p) || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TITLE)$/.test(p.tagName)) continue;
+        rg.selectNodeContents(n);
+        const map = finalMap(p);
+        for (const q of Array.from(rg.getClientRects())) if (vis(p, map(q))) return true;
+      }
+      return false;
+    };
+    // The role badge sits in a corner that covers nothing: not the camera's target (__demoFocus),
+    // not the caption, no content (images, controls, text). Phones prefer bottom-left, wide
+    // viewports bottom-right. No free corner: the compact dot form; no room for that: hidden.
+    // A visible badge that moves fades out and in (Web Animations: slowed by slow motion).
+    w.__demoPlaceBadge = (quick = false) => {
+      const b = d.getElementById(`${st}-badge`);
+      if (!b || !b.classList.contains('__on') || b.dataset.busy) return;
+      const vw = innerWidth, pad = 6, cls = b.className;
+      const corners = ['bl', 'br', 'tl', 'tr'];
+      const order = vw >= 900 ? ['br', 'bl', 'tr', 'tl'] : corners;
+      const cap = d.getElementById(`${st}-cap`);
+      const capBox = cap?.classList.contains('__on') ? cap.getBoundingClientRect() : null;
+      const focus = (w.__demoFocus ?? null) as R | null;
+      const near = (a: R, o: { x: number; y: number; width: number; height: number } | null) => !!o
+        && a.x - pad < o.x + o.width && a.x + a.width + pad > o.x && a.y - pad < o.y + o.height && a.y + a.height + pad > o.y;
+      const probe = (k: string, mini: boolean): R => {
+        for (const c of corners) b.classList.toggle(`__${c}`, c === k);
+        b.classList.toggle('__mini', mini);
+        const q = b.getBoundingClientRect();
+        return { x: q.left, y: q.top, width: q.width, height: q.height };
+      };
+      let pick: { k: string; mini: boolean } | null = null;
+      for (const mini of [false, true]) {
+        for (const k of order) {
+          const q = probe(k, mini);
+          if (!near(q, focus) && !near(q, capBox) && !w.__demoContent({ x: q.x - pad, y: q.y - pad, width: q.width + 2 * pad, height: q.height + 2 * pad })) { pick = { k, mini }; break; }
+        }
+        if (pick) break;
+      }
+      b.className = cls;
+      if (!pick) { b.classList.add('__hid'); return; }
+      const now = corners.find(k => b.classList.contains(`__${k}`));
+      const hidden = b.classList.contains('__hid');
+      if (now === pick.k && b.classList.contains('__mini') === pick.mini) { b.classList.remove('__hid'); return; }
+      const p = pick;
+      const apply = () => { for (const c of corners) b.classList.toggle(`__${c}`, c === p.k); b.classList.toggle('__mini', p.mini); b.classList.remove('__hid'); };
+      if (hidden || getComputedStyle(b).opacity === '0') { apply(); return; }
+      b.dataset.busy = '1';
+      const out = b.animate([{ opacity: 1 }, { opacity: 0 }], { duration: quick ? 120 : 200, fill: 'forwards' });
+      out.onfinish = () => {
+        apply();
+        b.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260 });
+        out.cancel();
+        delete b.dataset.busy;
+        requestAnimationFrame(() => w.__demoPlaceBadge(true)); // the page may have changed during the fade
+      };
+    };
+    // Content can appear under the badge between two helper calls (a photo thumbnail after an
+    // upload, a scroll, the end of a zoom): check again on the next frame after any such change.
+    let badgeQueued = false;
+    const recheck = () => {
+      if (badgeQueued) return;
+      badgeQueued = true;
+      requestAnimationFrame(() => { badgeQueued = false; w.__demoPlaceBadge(true); });
+    };
+    const oursOnly = (m: MutationRecord) => (m.type === 'childList' && m.target === root
+      ? [...Array.from(m.addedNodes), ...Array.from(m.removedNodes)].every(n => n instanceof Element && n.id.startsWith(`${st}-`))
+      : !!ours(m.target));
+    new MutationObserver(ms => { if (ms.some(m => !oursOnly(m))) recheck(); })
+      .observe(root, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['src', 'hidden', 'open'] });
+    addEventListener('scroll', recheck, true);
+    addEventListener('resize', recheck);
+    d.addEventListener('transitionend', e => { if (e.target instanceof Element && e.target.hasAttribute('data-demo-zoom')) recheck(); }, true);
     // The address bar follows the real location (also pushState navigations). Same text as addressText().
     const fmt = (href: string) => {
       let u: URL;
@@ -424,7 +551,6 @@ function layers(cfg: LayerCfg): void {
           if ((cs.position === 'fixed' || cs.position === 'sticky') && cs.top === '0px') el.setAttribute('data-demo-inset', '');
         }
       };
-      const ours = (n: Node) => (n instanceof Element ? n : n.parentElement)?.closest(`[id^="${st}-"]`);
       new MutationObserver(ms => {
         if (!queued && ms.some(m => !ours(m.target))) { queued = true; setTimeout(fix, 50); }
       }).observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] });
@@ -438,7 +564,10 @@ function layers(cfg: LayerCfg): void {
       if (m) { out.x = Number(m[1]); out.y = Number(m[2]); }
       const b = d.getElementById(`${st}-badge`);
       if (b?.classList.contains('__on')) {
-        out.badge = { html: b.innerHTML, corner: (Array.from(b.classList).find(k => /^__[tb][lr]$/.test(k)) ?? '__bl').slice(2) };
+        out.badge = {
+          html: b.innerHTML, corner: (Array.from(b.classList).find(k => /^__[tb][lr]$/.test(k)) ?? '__bl').slice(2),
+          mini: b.classList.contains('__mini'),
+        };
       }
       const k = d.getElementById(`${st}-card`);
       if (k?.classList.contains('__on')) out.card = k.innerHTML;
@@ -459,7 +588,7 @@ const INIT = new WeakSet<Page>();
 function layerCfg(page: Page, s: PageState, fromName: boolean): LayerCfg {
   return {
     stage: STAGE, style: css(s.opts, s.inset), hand: CURSORS[s.opts.cursor].html, bar: s.opts.addressBar,
-    host: s.opts.addressHost, x: s.x, y: s.y, edge: s.edge ?? preferredEdge(s, 1280),
+    host: s.opts.addressHost, x: s.x, y: s.y, edge: s.edge ?? preferredEdge(s, 1280), inset: s.inset,
     badge: s.role ? { html: s.role, corner: 'bl' } : null, card: null, fromName,
   };
 }
@@ -525,45 +654,24 @@ export function features(page: Page): { addressBar: boolean; roleBadge: boolean;
   return { addressBar: !!o?.addressBar, roleBadge: !!o?.roleBadge, sceneCards: !!o?.sceneCards, scanScene: !!o?.scanScene };
 }
 
-/** Selectors of the context layers, for a spec's checks (`#__demo-bar .__url`, `#__demo-badge`, `#__demo-card`). */
-export const LAYER = { bar: `#${STAGE}-bar .__url`, badge: `#${STAGE}-badge`, card: `#${STAGE}-card`, scan: `#${STAGE}-scan` };
+/** Selectors of the layers, for a spec's checks (`#__demo-bar .__url`, `#__demo-badge`, `#__demo-card`, `#__demo-cap`). */
+export const LAYER = { bar: `#${STAGE}-bar .__url`, badge: `#${STAGE}-badge`, card: `#${STAGE}-card`, scan: `#${STAGE}-scan`, cap: `#${STAGE}-cap` };
 
 const escHtml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /**
- * Keep the role badge in a corner that covers nothing the camera is on: not the last glide or
- * zoom target and not the caption. Phones prefer bottom-left, wide viewports bottom-right. When
- * every corner is taken (a zoomed sheet below, the caption above) it fades out until one is free.
- * A visible badge that moves fades out and in (Web Animations, so it slows with slow motion).
+ * Keep the role badge in a free corner: not over the last glide or zoom target, not over the
+ * caption, and not over page content (images, controls, links, text). With no free corner it
+ * shrinks to its dot, and with no room for that it fades out until a corner is free. The page
+ * side (`__demoPlaceBadge` in `layers`) also checks again whenever the page changes.
  */
 async function placeBadge(page: Page, s: PageState): Promise<void> {
   if (!s.role) return;
-  await page.evaluate(({ stage, focus, inset }) => {
-    const b = document.getElementById(`${stage}-badge`);
-    if (!b || !b.classList.contains('__on')) return;
-    const vw = innerWidth, vh = innerHeight, bw = b.offsetWidth, bh = b.offsetHeight;
-    const top = inset + 10, bottom = vh - 14 - bh, m = 10;
-    const at: Record<string, { x: number; y: number }> = {
-      bl: { x: m, y: bottom }, br: { x: vw - m - bw, y: bottom }, tl: { x: m, y: top }, tr: { x: vw - m - bw, y: top },
-    };
-    const cap = document.getElementById(`${stage}-cap`);
-    const capBox = cap?.classList.contains('__on') ? cap.getBoundingClientRect() : null;
-    const overlap = (p: { x: number; y: number }, o: { x: number; y: number; width: number; height: number } | null) => {
-      if (!o) return 0;
-      const w = Math.min(p.x + bw + 8, o.x + o.width) - Math.max(p.x - 8, o.x);
-      const h = Math.min(p.y + bh + 8, o.y + o.height) - Math.max(p.y - 8, o.y);
-      return w > 0 && h > 0 ? w * h : 0;
-    };
-    const order = vw >= 900 ? ['br', 'bl', 'tr', 'tl'] : ['bl', 'br', 'tl', 'tr'];
-    const best = order.find(k => !overlap(at[k], focus) && !overlap(at[k], capBox));
-    b.classList.toggle('__hid', !best);
-    const now = Array.from(b.classList).find(k => /^__[tb][lr]$/.test(k))?.slice(2);
-    if (!best || now === best) return;
-    const move = () => { for (const k of order) b.classList.toggle(`__${k}`, k === best); };
-    if (getComputedStyle(b).opacity === '0') { move(); return; }
-    const out = b.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, fill: 'forwards' });
-    out.onfinish = () => { move(); b.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260 }); out.cancel(); };
-  }, { stage: STAGE, focus: s.focus ?? null, inset: s.inset });
+  await page.evaluate(focus => {
+    const w = window as any;
+    w.__demoFocus = focus;
+    w.__demoPlaceBadge?.(false);
+  }, s.focus ?? null);
 }
 
 /**
@@ -756,43 +864,59 @@ function preferredEdge(s: PageState, width: number): 'top' | 'bottom' {
 }
 
 /**
- * Put the caption on its preferred edge, or on the other one if it would cover what the camera
- * is on. A visible caption that has to move fades out and back in on the new edge.
+ * Place the caption where it covers neither what the camera is on (the last glide or zoom target)
+ * nor the page title (the visible h1/h2 under the address bar, where it will be after a running
+ * zoom): its preferred edge, else the other edge, else just below the title. When every place
+ * covers something, the camera target wins over the title. A visible caption that has to move
+ * fades out and back in at the new place.
  */
 async function placeCaption(page: Page, s: PageState): Promise<void> {
+  const pref = preferredEdge(s, await page.evaluate(() => innerWidth));
   const r = await page.evaluate(({ stage, focus, pref, topGap }) => {
     const cap = document.getElementById(`${stage}-cap`);
     if (!cap) return null;
+    type Box = { x: number; y: number; width: number; height: number };
     const vh = innerHeight, gap = 44, m = 12;
     const h = cap.offsetHeight, w = cap.offsetWidth, left = (innerWidth - w) / 2;
-    const rectAt = (e: string) => ({ top: e === 'top' ? topGap : vh - gap - h, bottom: e === 'top' ? topGap + h : vh - gap });
-    const covers = (e: string) => {
-      if (!focus || !h) return false;
-      const c = rectAt(e);
-      return focus.x < left + w + m && focus.x + focus.width > left - m && focus.y < c.bottom + m && focus.y + focus.height > c.top - m;
+    const span = (p: string | number) => (p === 'top' ? [topGap, topGap + h] : p === 'bottom' ? [vh - gap - h, vh - gap] : [+p, +p + h]);
+    const covers = (p: string | number, o: Box | null) => {
+      if (!o || !h) return false;
+      const [t, b] = span(p);
+      return o.x < left + w + m && o.x + o.width > left - m && o.y < b + m && o.y + o.height > t - m;
     };
-    const other = pref === 'top' ? 'bottom' : 'top';
-    const edge = covers(pref) && !covers(other) ? other : pref;
-    const now = cap.classList.contains('__top') ? 'top' : 'bottom';
-    return { edge, now, on: cap.classList.contains('__on') };
-  }, { stage: STAGE, focus: s.focus ?? null, pref: preferredEdge(s, await page.evaluate(() => innerWidth)), topGap: capTop(s.inset) });
+    const titles: (Box & { main: boolean })[] = (window as any).__demoHeadings?.() ?? [];
+    const cands: (string | number)[] = [pref, pref === 'top' ? 'bottom' : 'top'];
+    const upper = titles.filter(t => t.y + t.height <= vh / 2);
+    if (upper.length) {
+      const below = Math.round(Math.max(...upper.map(t => t.y + t.height)) + 14);
+      if (below + h <= vh - gap) cands.push(below);
+    }
+    // No free place: keep off the camera target, and cover as few titles as possible (an h1 counts 3).
+    const cost = (p: string | number) => (covers(p, focus) ? 100 : 0) + titles.reduce((n, t) => n + (covers(p, t) ? (t.main ? 3 : 1) : 0), 0);
+    const pos = cands.reduce((best, p) => (cost(p) < cost(best) ? p : best), cands[0]);
+    const now = cap.classList.contains('__top') ? (cap.style.top ? parseFloat(cap.style.top) : 'top') : 'bottom';
+    const same = typeof pos === 'number' && typeof now === 'number' ? Math.abs(pos - now) < 2 : pos === now;
+    return { pos, same, on: cap.classList.contains('__on'), dbg: { cands, h, focus, titles } };
+  }, { stage: STAGE, focus: s.focus ?? null, pref, topGap: capTop(s.inset) });
   if (!r) return;
-  s.edge = r.edge as 'top' | 'bottom';
-  if (r.edge === r.now) return;
+  if (process.env.DEMO_DEBUG) console.log(`[camera] caption -> ${r.pos} ${JSON.stringify(r.dbg, (k, v) => (typeof v === 'number' ? Math.round(v) : v))}`);
+  s.edge = r.pos === 'bottom' ? 'bottom' : 'top';
+  if (r.same) return;
   if (r.on) {
     await page.evaluate(stage => document.getElementById(`${stage}-cap`)?.classList.remove('__on'), STAGE);
     await wait(page, 380);
   }
-  await page.evaluate(({ stage, edge, on }) => {
+  await page.evaluate(({ stage, pos, on }) => {
     const cap = document.getElementById(`${stage}-cap`);
     if (!cap) return;
-    cap.style.transition = 'none'; // jump edges while invisible
-    cap.classList.toggle('__top', edge === 'top');
-    cap.classList.toggle('__bottom', edge !== 'top');
+    cap.style.transition = 'none'; // jump while invisible
+    cap.classList.toggle('__top', pos !== 'bottom');
+    cap.classList.toggle('__bottom', pos === 'bottom');
+    cap.style.top = typeof pos === 'number' ? `${pos}px` : '';
     void cap.offsetWidth;
     cap.style.transition = '';
     if (on) cap.classList.add('__on');
-  }, { stage: STAGE, edge: r.edge, on: r.on });
+  }, { stage: STAGE, pos: r.pos, on: r.on });
 }
 
 /** Show a coach-mark caption and hold it for `hold` ms. Pass `null` to hide it. */
@@ -937,6 +1061,7 @@ export async function glideTo(page: Page, selector: Target): Promise<void> {
   const s = await ensure(page);
   const box = await boxOf(page, selector);
   if (s) s.focus = box;
+  if (s) await placeCaption(page, s); // a caption up over the new target (or over a title scrolled under it) moves
   if (s) await placeBadge(page, s);
   if (s) await moveCursor(page, s, box.x + box.width / 2, box.y + box.height / 2);
 }
@@ -1115,6 +1240,7 @@ export async function zoomTo(page: Page, selector: Target, scale = 1.5): Promise
       }
       const f = el as HTMLInputElement | HTMLTextAreaElement;
       const mirror = document.createElement('div');
+      mirror.id = `${stage}-mirror`; // ours: the badge's change watcher ignores it
       for (const p of ['boxSizing', 'width', 'height', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
         'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'borderStyle', 'fontFamily',
         'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'textTransform', 'wordSpacing',
@@ -1134,6 +1260,8 @@ export async function zoomTo(page: Page, selector: Target, scale = 1.5): Promise
       return { x, y, h: lh };
     };
     const ePage = { x: ex, y: ey }; // the field in root coordinates (layout does not move while typing)
+    // A calm pan: text moving fast across the screen strobes (reads as doubled) at 60 fps.
+    const panMs = 720, panEase = 'cubic-bezier(.42,0,.25,1)';
     const pan = () => {
       unscroll();
       const p = caret();
@@ -1150,13 +1278,13 @@ export async function zoomTo(page: Page, selector: Target, scale = 1.5): Promise
       tx = clamp(tx, L0, W, vw, 0); ty = clamp(ty, T0, H, vh, inset);
       if (Math.abs(tx - oTx) < 1 && Math.abs(ty - oTy) < 1) return;
       app.dataset.demoTx = String(tx); app.dataset.demoTy = String(ty);
-      app.style.transition = 'transform 520ms cubic-bezier(.3,.6,.25,1)';
+      app.style.transition = `transform ${panMs}ms ${panEase}`;
       app.style.transform = `translate(${tx}px, ${ty}px) scale(${k})`;
       const c = document.getElementById(`${stage}-cursor`);
       const m = c?.style.transform.match(/translate\(([-\d.]+)px, ([-\d.]+)px\)/);
       if (c && m) {
         const to = `translate(${Number(m[1]) + tx - oTx}px, ${Number(m[2]) + ty - oTy}px)`;
-        c.animate([{ transform: c.style.transform }, { transform: to }], { duration: 520, easing: 'cubic-bezier(.3,.6,.25,1)' });
+        c.animate([{ transform: c.style.transform }, { transform: to }], { duration: panMs, easing: panEase });
         c.style.transform = to;
       }
     };
@@ -1202,6 +1330,7 @@ export async function zoomOut(page: Page): Promise<void> {
     const next = { x: L0 + (cursor.x - r.left) / oldS, y: T0 + (cursor.y - r.top) / oldS };
     app.style.transition = '';
     app.style.transform = 'translate(0px, 0px) scale(1)';
+    app.dataset.demoS = '1'; app.dataset.demoTx = '0'; app.dataset.demoTy = '0'; // the target, for finalMap
     const c = document.getElementById(`${stage}-cursor`);
     if (c) {
       c.animate([{ transform: c.style.transform }, { transform: `translate(${next.x}px, ${next.y}px)` }],
@@ -1213,7 +1342,11 @@ export async function zoomOut(page: Page): Promise<void> {
     };
     return { ...next, caret, focus: back };
   }, { root: s?.opts.root ?? 'body', stage: STAGE, cursor: { x: s?.x ?? 0, y: s?.y ?? 0 }, ms: ZOOM_MS, focus: s?.focus ?? null });
-  if (s && cur) { s.x = cur.x; s.y = cur.y; s.focus = cur.focus ?? undefined; }
+  if (s && cur) {
+    s.x = cur.x; s.y = cur.y; s.focus = cur.focus ?? undefined;
+    await placeCaption(page, s); // the page title comes back into view: a caption up there moves
+    await placeBadge(page, s);
+  }
   if (cur?.caret && process.env.DEMO_DEBUG) {
     console.log(`[camera] caret camera: ${cur.caret.undone} browser scroll(s) undone, `
       + `max page offset at paint ${cur.caret.maxPaintedOffset}px over ${cur.caret.frames} frames`);

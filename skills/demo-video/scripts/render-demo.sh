@@ -67,16 +67,27 @@ while IFS= read -r -d '' webm; do
   slowmo=1
   [[ -f "demo-out/trim/$name.slowmo.txt" ]] && slowmo=$(cat "demo-out/trim/$name.slowmo.txt")
   fps="${DEMO_FPS:-60}"
-  if [[ "$slowmo" != 1 ]]; then
-    echo "   slow-motion capture x$slowmo -> $(echo "$slowmo * 25" | bc) captured fps, written at $fps fps"
-    if (( $(echo "$slowmo * 25 < $fps" | bc) )); then
-      echo "   warning: DEMO_SLOWMO=$slowmo gives fewer than $fps real frames per second; frames will repeat"
+  # Playwright writes a constant 25 fps. When 25*S equals the output rate, captured frame n is
+  # output frame n (exact timestamps, nothing dropped or repeated). Otherwise the fps filter
+  # resamples: S=3 (75 -> 60) drops every 5th frame, so a pan jumps double every 4th frame.
+  if [[ $(echo "$slowmo * 25 == $fps" | bc) == 1 ]]; then
+    timing="setpts=N/($fps*TB)"
+    [[ "$slowmo" != 1 ]] && echo "   slow-motion capture x$slowmo -> $fps captured fps = $fps output fps, frame for frame"
+  else
+    timing="setpts=(PTS-STARTPTS)/$slowmo,fps=$fps"
+    if [[ "$slowmo" != 1 ]]; then
+      echo "   slow-motion capture x$slowmo -> $(echo "$slowmo * 25" | bc) captured fps, resampled to $fps fps"
+      if (( $(echo "$slowmo * 25 < $fps" | bc) )); then
+        echo "   warning: DEMO_SLOWMO=$slowmo gives fewer than $fps real frames per second; frames will repeat"
+      else
+        echo "   warning: DEMO_SLOWMO=$slowmo drops frames unevenly (judder on pans); use $(echo "scale=2; $fps / 25" | bc) for frame-for-frame"
+      fi
     fi
   fi
 
   # yuv420p + faststart: the two flags people forget, and then "it won't play in Safari".
   ffmpeg -y -loglevel error "${args[@]}" -i "$webm" \
-    -vf "setpts=(PTS-STARTPTS)/$slowmo,fps=$fps,scale='min(iw,${DEMO_OUT_WIDTH:-1280})':-2" \
+    -vf "$timing,scale='min(iw,${DEMO_OUT_WIDTH:-1280})':-2" \
     -r "$fps" -c:v libx264 -profile:v high -pix_fmt yuv420p -crf 23 -preset slow \
     -movflags +faststart -an "$OUT_DIR/$name.mp4"
   echo "   $OUT_DIR/$name.mp4  ($(du -h "$OUT_DIR/$name.mp4" | cut -f1))"

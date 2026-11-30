@@ -15,7 +15,7 @@ metadata:
 What it adds on top of Playwright's built-in video, which shows clicks happening by themselves in an unzoomed full window:
 - a **drawn cursor** (pointing finger with a tap animation by default; arrow or dot) that glides on a slight arc (Playwright never moves the real pointer);
 - **DOM zoom** toward the element that matters, so text stays sharp unlike a crop in post, with a caret camera that follows typing in a zoomed field;
-- **60 fps output** through slow-motion capture (`DEMO_SLOWMO`, default 3): Playwright records at most 25 fps, so the run is recorded slower and sped back up;
+- **60 fps output** through slow-motion capture (`DEMO_SLOWMO`, default 2.4: 25 x 2.4 = 60, one captured frame per output frame): Playwright records at most 25 fps, so the run is recorded slower and sped back up;
 - **coach-mark captions** ("Step 2 of 3 · Delete it") and a **spotlight** that dims everything else;
 - **story context** for flows across apps or people: a fake **address bar** with the real path, a **role badge** ("Tenant · not logged in"), full-screen **scene cards** at each change of app or person, and a **QR scan** scene that opens a public link;
 - **auto-trim** of the page loading before the demo and of the cleanup after it;

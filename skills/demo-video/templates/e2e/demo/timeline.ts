@@ -18,11 +18,14 @@ const TRIM = path.join(process.cwd(), 'demo-out', 'trim');
 /**
  * Slow-motion capture. Playwright's recorder writes at most 25 frames per second, so the demo is
  * recorded S times slower (every camera pause, glide, zoom, caption fade and the app's own CSS
- * animations) and render-demo.sh plays it back S times faster at 60 fps: 25*S captured frames
- * per output second. DEMO_SLOWMO=1 turns it off. cue() writes S next to the trim marks, so the
- * render always uses the value the clip was recorded with.
+ * animations) and render-demo.sh plays it back S times faster: 25*S captured frames per output
+ * second. The default 2.4 gives exactly 60: every captured frame is one output frame. Any other
+ * value makes the 60 fps render drop or repeat frames unevenly (3 gives 75: every 5th frame is
+ * dropped, so each 4th step of a pan is twice as long and moving text strobes, reads as doubled).
+ * DEMO_SLOWMO=1 turns it off. cue() writes S next to the trim marks, so the render always uses
+ * the value the clip was recorded with.
  */
-export const SLOWMO = Math.max(1, Number(process.env.DEMO_SLOWMO ?? 3));
+export const SLOWMO = Math.max(1, Number(process.env.DEMO_SLOWMO ?? 2.4));
 /** Where finished assets go. Point it at your docs' public folder, e.g. public/docs-media. */
 export const MEDIA_DIR = process.env.DEMO_MEDIA_DIR ?? path.join(process.cwd(), 'demo-out', 'media');
 

@@ -96,7 +96,7 @@ npx playwright test --config playwright.demo.config.ts   # record
 
 - **Drawn cursor**: a pointing finger with a tap (press + ripple at the fingertip), or an arrow or a dot (`DEMO_CURSOR`). Eased, slightly curved moves. Playwright never moves the real pointer.
 - **DOM zoom** toward any element. The page is scaled, not the video, so text stays crisp. The cursor rides along. Typing into a zoomed field pans the camera to follow the caret, and the page never jumps sideways.
-- **60 fps** through slow-motion capture: the run is recorded `DEMO_SLOWMO` times slower (default 3) and played back faster, so motion has real frames, not repeated ones.
+- **60 fps** through slow-motion capture: the run is recorded `DEMO_SLOWMO` times slower (default 2.4, so each of Playwright's 25 captured frames per second is exactly one of the 60 output frames) and played back faster, so motion has real frames, not repeated ones.
 - **Coach-mark captions** (`Step 2 of 3 · Delete it`) with accent-coloured key terms, in your brand colour and font.
 - **Spotlight** that rings an element and dims the rest.
 - **Auto-trim** of page loading before `cue()` and of cleanup after `cut()`.
