@@ -19,7 +19,7 @@ From `e2e/demo/camera.ts` and `e2e/demo/timeline.ts`. Every `sel` is a CSS selec
 | `spotlight(page, sel)` | Rings the element and dims the rest | `null` clears it |
 | `beat(page, ms)` / `wait(page, ms)` | A held pause, in output time | Scales with `DEMO_SLOWMO`. Never use `page.waitForTimeout` in a spec |
 | `scrollPageTo(page, top, ms = 650)` | Smooth page scroll on the animation clock | Use it instead of `window.scrollTo({ behavior: 'smooth' })`, which does not slow down with slow-motion capture |
-| `sceneCard(page, card, { hold = 2000, during?, instant? })` | Full-screen title card `{ headline, sub?, kicker?, icon? }` (`phone` \| `desktop` \| `none`) in the accent colour and font | Fades in, holds `hold` ms (output time), fades out. `during` runs while it covers the screen (navigate, sign in, `setRole`); a card up at a navigation is mounted again before the next document paints, so the load never shows. `instant`: up at once (the opening card: `beat(page, 250)` then `cue` inside `during`, since `cue` keeps 0.4 s of wall time before its mark). Off with `DEMO_SCENE_CARDS=0` (then only `during` runs) |
+| `sceneCard(page, card, { hold = 2000, during?, instant? })` | Full-screen title card `{ headline, sub?, kicker?, icon? }` (`phone` \| `desktop` \| `none`) in the accent colour and font | Fades in, holds `hold` ms (output time), fades out. `during` runs while it covers the screen (navigate, sign in, `setRole`); a card up at a navigation is mounted again before the next document paints, so the load never shows. `instant`: up at once (the opening card: `beat(page, 700)` then `cue` inside `during`, since `cue` keeps 0.4 s of wall time before its mark and the video lags the page; 250 left 4 black frames). Off with `DEMO_SCENE_CARDS=0` (then only `during` runs) |
 | `setRole(page, role, detail?)` | Role badge: a small dark pill, `Tenant · not logged in` | Stays up across navigations until the next call; `null` hides it. Sits in a free corner: never over the last glide/zoom target or the caption, fades out while no corner is free. Off with `DEMO_ROLE_BADGE=0` |
 | `scanScene(page, { image, link, qrBox?, surface?, hint?, label?, action? })` | A phone camera scanning a printed QR label: the label comes closer, the viewfinder locks on the code, a scan line sweeps, a chip shows `addressText(link)`, the finger taps it | Then `goto(link)` yourself. `prepareScan` (still view, mount it under the opening card) + `playScan` (motion and tap) when a card opens the video. Covers the address bar (it is the camera app). Off with `DEMO_SCAN_SCENE=0` |
 | `addressText(url, host?)` / `LAYER` / `features(page)` | The address bar text for a URL; the layer selectors (`LAYER.bar`, `.badge`, `.card`); which switches are on | Assert `expect(page.locator(LAYER.bar)).toHaveText(addressText(page.url(), HOST))` after each navigation |
@@ -72,7 +72,7 @@ await page.setContent('<body style="margin:0;background:#0B0D12"></body>'); // a
 await mountCursor(page, { accent, font, addressHost: 'example.app' });
 await sceneCard(page, { headline: 'On the customer’s phone', sub: 'Scans the QR sticker' }, {
   instant: true,
-  during: async () => { await beat(page, 250); await cue(NAME, t0); await prepareScan(page, { image: labelPng, link }); await setRole(page, 'Customer', 'not logged in'); },
+  during: async () => { await beat(page, 700); await cue(NAME, t0); await prepareScan(page, { image: labelPng, link }); await setRole(page, 'Customer', 'not logged in'); },
 });
 await playScan(page);
 await page.goto(link);

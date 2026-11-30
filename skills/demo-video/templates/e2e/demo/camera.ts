@@ -616,7 +616,7 @@ const ICONS = {
  * `during` runs while the card covers the screen: navigate, sign in, switch role there. A card
  * up at a navigation is mounted again before the next document paints, so the load never shows.
  * Its time counts toward `hold`. `instant`: up at once, no fade in: the opening card, with
- * `beat(page, 250)` then `cue` inside `during` (cue keeps 0.4 s of wall time before its mark).
+ * `beat(page, 700)` then `cue` inside `during` (cue keeps 0.4 s of wall time before its mark, and the video lags the page).
  * With DEMO_SCENE_CARDS=0 only `during` runs.
  */
 export async function sceneCard(page: Page, card: SceneCard,
