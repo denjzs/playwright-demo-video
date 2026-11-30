@@ -14,6 +14,15 @@ import type { Locator, Page } from '@playwright/test';
  */
 
 const TRIM = path.join(process.cwd(), 'demo-out', 'trim');
+
+/**
+ * Slow-motion capture. Playwright's recorder writes at most 25 frames per second, so the demo is
+ * recorded S times slower (every camera pause, glide, zoom, caption fade and the app's own CSS
+ * animations) and render-demo.sh plays it back S times faster at 60 fps: 25*S captured frames
+ * per output second. DEMO_SLOWMO=1 turns it off. cue() writes S next to the trim marks, so the
+ * render always uses the value the clip was recorded with.
+ */
+export const SLOWMO = Math.max(1, Number(process.env.DEMO_SLOWMO ?? 3));
 /** Where finished assets go. Point it at your docs' public folder, e.g. public/docs-media. */
 export const MEDIA_DIR = process.env.DEMO_MEDIA_DIR ?? path.join(process.cwd(), 'demo-out', 'media');
 
@@ -24,14 +33,16 @@ export function clock(): number {
 /** The demo starts here. `name` must match the test title, kebab-cased. */
 export async function cue(name: string, t0: number): Promise<void> {
   fs.mkdirSync(TRIM, { recursive: true });
-  const seconds = Math.max(0, (Date.now() - t0) / 1000 - 0.4); // 0.4 s lead-in
+  // 0.4 s of recording before the mark. Not scaled by SLOWMO: before the cue the page may still be loading.
+  const seconds = Math.max(0, (Date.now() - t0) / 1000 - 0.4);
   fs.writeFileSync(path.join(TRIM, `${name}.txt`), seconds.toFixed(2));
+  fs.writeFileSync(path.join(TRIM, `${name}.slowmo.txt`), String(SLOWMO));
 }
 
 /** The demo ends here. Whatever follows is trimmed off. */
 export async function cut(name: string, t0: number): Promise<void> {
   fs.mkdirSync(TRIM, { recursive: true });
-  const seconds = (Date.now() - t0) / 1000 + 0.3; // 0.3 s tail
+  const seconds = (Date.now() - t0) / 1000 + 0.3 * SLOWMO; // 0.3 s tail (in output time)
   fs.writeFileSync(path.join(TRIM, `${name}.end.txt`), seconds.toFixed(2));
 }
 

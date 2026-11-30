@@ -19,6 +19,8 @@ for (const line of fs.existsSync('.env.local') ? fs.readFileSync('.env.local', '
 
 const BASE_URL = process.env.DEMO_BASE_URL ?? 'http://localhost:3000';
 const SIZE = { width: Number(process.env.DEMO_WIDTH ?? 1280), height: Number(process.env.DEMO_HEIGHT ?? 800) };
+// Slow-motion capture (see timeline.ts): the run takes DEMO_SLOWMO times longer.
+const SLOWMO = Math.max(1, Number(process.env.DEMO_SLOWMO ?? 3));
 const STATE_PATH = path.join(__dirname, 'e2e/demo/.auth/state.json');
 
 // Playwright's video is captured at CSS-pixel size under its viewport emulation: a 430x932
@@ -41,7 +43,7 @@ export default defineConfig({
   workers: 1,
   retries: 0,
   reporter: 'list',
-  timeout: 120_000,
+  timeout: 120_000 * SLOWMO,
   outputDir: './demo-out/raw',
   projects: [
     { name: 'setup', testMatch: /auth\.setup\.ts/, use: shared },

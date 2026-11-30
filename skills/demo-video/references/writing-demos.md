@@ -6,16 +6,19 @@ From `e2e/demo/camera.ts` and `e2e/demo/timeline.ts`:
 
 | Helper | Does | Note |
 |---|---|---|
-| `mountCursor(page, opts?)` | Draws the cursor, caption and spotlight layers | Call first; nothing is visible without it. `opts`: `accent`, `font`, `root`, `captionPosition`. After a page load the next helper re-mounts the layers, and the cursor comes back where it was |
+| `mountCursor(page, opts?)` | Draws the cursor, caption and spotlight layers, and starts slow-motion capture | Call first; nothing is visible without it. `opts`: `accent`, `font`, `root`, `captionPosition`, `cursor` (`finger` \| `arrow` \| `dot`, default `DEMO_CURSOR` or `finger`). After a page load the next helper re-mounts the layers, and the cursor comes back where it was |
 | `glideTo(page, sel)` | Eases the cursor to an element | Scrolls it into view first; moves on a slight arc, longer moves take longer |
-| `glideAndClick(page, sel, dwell = 350)` | Glides, rests on the target for `dwell` ms, ripples, really clicks | |
+| `glideAndClick(page, sel, dwell = 350)` | Glides, rests on the target for `dwell` ms, taps, really clicks | |
+| `tap(page)` | The tap animation alone: finger press + ripple at the tip | |
 | `glideAndType(page, sel, text, delay = 70)` | Glides, clicks, types at a human pace | |
-| `typeHuman(page, text, delay = 70)` | Types into the focused element with uneven gaps and pauses after words | Deterministic, so re-records match |
-| `zoomTo(page, sel, scale = 1.5)` | Zooms toward an element (in the DOM, so it stays sharp) | Centres the element if it fits, else keeps its start edge on screen; never shows past the page edges; works on a scrolled page; the cursor rides along. Textareas never zoom wider than the screen |
+| `typeHuman(page, text, delay = 70)` | Types into the focused element with uneven gaps and pauses after words | Deterministic, so re-records match. A finger cursor lifts off while the keyboard types |
+| `zoomTo(page, sel, scale = 1.5)` | Zooms toward an element (in the DOM, so it stays sharp) | Centres the element if it fits, else keeps its start edge on screen; never shows past the page edges; works on a scrolled page; the cursor rides along. On an input, textarea or contenteditable the caret camera pans to keep the caret on screen; any scale works |
 | `zoomOut(page)` | Back to 1× | |
 | `say(page, coach, hold)` | Coach-mark caption `{ step?, title, note? }` | `*term*` → accent-coloured key term; `null` hides it |
 | `spotlight(page, sel)` | Rings the element and dims the rest | `null` clears it |
-| `beat(page, ms)` | A held pause | |
+| `beat(page, ms)` / `wait(page, ms)` | A held pause, in output time | Scales with `DEMO_SLOWMO`. Never use `page.waitForTimeout` in a spec |
+| `scrollPageTo(page, top, ms = 650)` | Smooth page scroll on the animation clock | Use it instead of `window.scrollTo({ behavior: 'smooth' })`, which does not slow down with slow-motion capture |
+| `blockDevOverlays(page, extra?)` | Keeps react-grab, react-scan, Vercel toolbar, react-query devtools (and `extra` patterns) out of the video | Call before the first `goto`. Scripts get an empty module, so a dynamic `import()` resolves with no console error. Returns the blocked URLs |
 | `cue(name, t0)` / `cut(name, t0)` | Mark where the demo starts and ends | The render keeps only what's between them |
 | `shot(target, name)` | PNG straight into the media folder | For state, not motion |
 | `selectRange(page, sel, from, to)` (`select.ts`) | Selects a run of elements as text | For `role="button"` spans that don't drag-select |
@@ -29,9 +32,11 @@ These cost hours the first time.
 2. **Zoom `body`, not your app shell.** If the shell already carries a transform (responsive scaling, some layout libraries), the framework overwrites yours on the next render and the zoom silently does nothing. The overlays live on `<html>`, above the scaled element, so they don't ride the zoom.
 3. **Some things don't drag-select.** Elements rendered as `role="button"` spans ignore a mouse drag. `selectRange` builds a DOM Range and dispatches `mouseup`; an app that reads `window.getSelection()` sees a real selection.
 4. **Recording starts when the browser does.** Every raw clip opens with the page loading. Call `cue()` the moment the demo really begins; the render cuts everything before it.
-5. **Dev overlays end up in the video.** Dev builds often load a toolbar (react-grab, devtools, Vite error overlay) that sits over buttons and intercepts clicks. Block it in the spec: `await page.context().route(/react-grab/, r => r.abort())`.
+5. **Dev overlays end up in the video.** Dev builds often load a toolbar (react-grab, devtools, Vite error overlay) that sits over buttons and intercepts clicks. Call `blockDevOverlays(page)` before the first `goto`. A plain `route.abort()` works too, but a dynamic `import()` of the aborted module then logs an unhandled "Failed to fetch dynamically imported module" error.
 6. **Phone viewports record soft.** Playwright records at CSS-pixel size under its viewport emulation, so a 430x932 viewport gives a 430-px clip whatever `deviceScaleFactor` says. Set `DEMO_SCALE=2` (see setup.md).
-7. **A typo shouldn't cost two minutes.** Helpers resolve selectors with an 8 s timeout, so a wrong selector fails fast instead of eating the 120 s test timeout.
+7. **A zoomed field scrolls the page sideways.** The scaled page overflows the viewport (a 430-px phone page at 1.6x is 688 px wide), so when the caret of a field leaves the screen Chromium scrolls the whole document to reveal it, and the zoom is yanked sideways. `overflow: hidden` or `clip` on html/body does not stop this (the viewport still scrolls programmatically). `zoomTo` on an editable target therefore runs a caret camera: it pans the zoom (a smooth transform transition) to keep the caret on screen before the browser needs to reveal it, and undoes any page or ancestor scroll in the same frame. `DEMO_DEBUG=1` logs the proof.
+8. **Playwright records at 25 fps.** Its screencast recorder writes 25 frames per second at most, so a 60 fps render of a normal run just repeats frames. Slow-motion capture (`DEMO_SLOWMO`, default 3) records the run 3 times slower: CDP `Animation.setPlaybackRate(1/3)` slows every CSS animation, transition and Web Animation (the app's and the camera's), every camera wait is 3 times longer, and the render plays it back with `setpts=PTS/3` at 60 fps. Not slowed: the app's JS timers and requestAnimationFrame loops that read `performance.now()`, and native smooth scroll (use `scrollPageTo`). `page.clock` is not used, because faking timers can break app polling and auth refresh. A slow API call becomes 3 times shorter in the video, which is usually a bonus.
+9. **A typo shouldn't cost two minutes.** Helpers resolve selectors with an 8 s timeout, so a wrong selector fails fast instead of eating the 120 s test timeout.
 
 ## A demo that edits real data must put it back
 

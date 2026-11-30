@@ -1,5 +1,7 @@
 import type { Page } from '@playwright/test';
 
+import { SLOWMO } from './timeline';
+
 /**
  * Select a run of elements as text, when a mouse drag won't.
  *
@@ -24,6 +26,6 @@ export async function selectRange(page: Page, selector: string, from: number, to
     document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
     return sel?.toString() ?? '';
   }, { selector, from, to });
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(600 * SLOWMO);
   return text;
 }

@@ -34,6 +34,10 @@ Put these in `.env.local` (read by the config, so no dotenv needed):
 | `DEMO_WIDTH` / `DEMO_HEIGHT` | `1280` / `800` | Use `1080`/`1920` for vertical (9:16) social clips, `430`/`932` for a phone |
 | `DEMO_SCALE` | `1` | `2` records every device pixel (Chromium renders at 2x via `--force-device-scale-factor`, no viewport emulation). Use it for phone viewports |
 | `DEMO_OUT_WIDTH` | `1280` | Max MP4 width in `render-demo.sh`; it never upscales |
+| `DEMO_SLOWMO` | `3` | Slow-motion capture factor S. The run is recorded S times slower and `render-demo.sh` plays it back S times faster: Playwright's 25 fps recorder then gives 25*S real frames per output second. 3 gives 75 (written at 60). `1` turns it off (25 fps, frames repeat). The run takes S times longer; the test timeout scales with it |
+| `DEMO_FPS` | `60` | Output frame rate of `render-demo.sh` |
+| `DEMO_CURSOR` | `finger` | `finger` (pointing hand, tap = press + ripple at the fingertip), `arrow` or `dot`. The `cursor` option of `mountCursor` wins |
+| `DEMO_DEBUG` | unset | `1` logs the caret camera's proof after each zoomed typing: browser scrolls undone and the largest page offset seen at paint (should be 0) |
 
 ## .gitignore
 

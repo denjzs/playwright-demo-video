@@ -5,7 +5,11 @@
 #
 # Usage: render-demo.sh [--gif] [--only <name>]
 # Env:   DEMO_MEDIA_DIR (default demo-out/media), DEMO_OUT_WIDTH (1280, max width; never upscales),
-#        GIF_WIDTH (960), GIF_FPS (15)
+#        DEMO_FPS (60, output frame rate), GIF_WIDTH (960), GIF_FPS (15)
+#
+# Slow-motion capture: a clip recorded with DEMO_SLOWMO=S (cue() writes S to
+# demo-out/trim/<name>.slowmo.txt) is played back S times faster, so 25 fps from Playwright's
+# recorder become 25*S real frames per second; the MP4 is written at DEMO_FPS.
 set -euo pipefail
 
 RAW_DIR="demo-out/raw"
@@ -44,15 +48,36 @@ while IFS= read -r -d '' webm; do
   else
     echo "→ $name  (no cue() mark, so the clip starts with the page loading)"
   fi
+  # The video clock starts a little before the test's t0, so the first frames after the cue
+  # mark can still be the blank page before its first paint. Skip a blank (white or black) run
+  # at the very start: it would be the poster frame.
+  for neg in "negate," ""; do
+    blank=$(ffmpeg -hide_banner -ss "$start" -t 3 -i "$webm" -vf "${neg}blackdetect=d=0:pix_th=0.05:pic_th=0.995" -an -f null - 2>&1 \
+      | sed -nE 's/.*black_start:0(\.0[0-9]*)? black_end:([0-9.]+).*/\2/p' | head -1 || true)
+    if [[ -n "$blank" ]]; then
+      start=$(printf '%.3f' "$(echo "$start + $blank + 0.02" | bc)"); args=(-ss "$start")  # bc prints .34
+      echo "   skipping ${blank}s of blank page at the start"
+    fi
+  done
   if [[ -f "demo-out/trim/$name.end.txt" ]]; then
     len=$(echo "$(cat "demo-out/trim/$name.end.txt") - $start" | bc)
     args+=(-t "$len")
   fi
 
+  slowmo=1
+  [[ -f "demo-out/trim/$name.slowmo.txt" ]] && slowmo=$(cat "demo-out/trim/$name.slowmo.txt")
+  fps="${DEMO_FPS:-60}"
+  if [[ "$slowmo" != 1 ]]; then
+    echo "   slow-motion capture x$slowmo -> $(echo "$slowmo * 25" | bc) captured fps, written at $fps fps"
+    if (( $(echo "$slowmo * 25 < $fps" | bc) )); then
+      echo "   warning: DEMO_SLOWMO=$slowmo gives fewer than $fps real frames per second; frames will repeat"
+    fi
+  fi
+
   # yuv420p + faststart: the two flags people forget, and then "it won't play in Safari".
   ffmpeg -y -loglevel error "${args[@]}" -i "$webm" \
-    -vf "fps=30,scale='min(iw,${DEMO_OUT_WIDTH:-1280})':-2" \
-    -c:v libx264 -profile:v high -pix_fmt yuv420p -crf 23 -preset slow \
+    -vf "setpts=(PTS-STARTPTS)/$slowmo,fps=$fps,scale='min(iw,${DEMO_OUT_WIDTH:-1280})':-2" \
+    -r "$fps" -c:v libx264 -profile:v high -pix_fmt yuv420p -crf 23 -preset slow \
     -movflags +faststart -an "$OUT_DIR/$name.mp4"
   echo "   $OUT_DIR/$name.mp4  ($(du -h "$OUT_DIR/$name.mp4" | cut -f1))"
 
