@@ -23,6 +23,12 @@ const SIZE = { width: Number(process.env.DEMO_WIDTH ?? 1280), height: Number(pro
 // Slow-motion capture (see timeline.ts): the run takes DEMO_SLOWMO times longer.
 const SLOWMO = Math.max(1, Number(process.env.DEMO_SLOWMO ?? 3));
 const STATE_PATH = path.join(__dirname, 'e2e/demo/.auth/state.json');
+// Dates and times on screen follow the browser locale and time zone (headless Chromium is en-US
+// and the machine zone otherwise): pin them so every re-record shows the same formats.
+const intl = {
+  ...(process.env.DEMO_LOCALE ? { locale: process.env.DEMO_LOCALE } : {}),
+  ...(process.env.DEMO_TIMEZONE ? { timezoneId: process.env.DEMO_TIMEZONE } : {}),
+};
 
 // Playwright's video is captured at CSS-pixel size under its viewport emulation: a 430x932
 // phone viewport gives a 430-px-wide clip whatever deviceScaleFactor or recordVideo.size say.
@@ -36,7 +42,7 @@ const hidpi = SCALE > 1
     }
   : {};
 const video = { mode: 'on' as const, size: { width: SIZE.width * SCALE, height: SIZE.height * SCALE } };
-const shared = { baseURL: BASE_URL, ...(SCALE > 1 ? hidpi : { viewport: SIZE, deviceScaleFactor: 2 }) };
+const shared = { baseURL: BASE_URL, ...intl, ...(SCALE > 1 ? hidpi : { viewport: SIZE, deviceScaleFactor: 2 }) };
 
 // The desktop project: *.desktop.ts specs at a fixed desktop size, next to the env-sized
 // `demos` project (a phone, say). DEMO_DESKTOP_SCALE renders more device pixels than CSS
@@ -45,6 +51,7 @@ const DESK = { width: Number(process.env.DEMO_DESKTOP_WIDTH ?? 1920), height: Nu
 const DESK_SCALE = Number(process.env.DEMO_DESKTOP_SCALE ?? 4 / 3);
 const desktop = {
   baseURL: BASE_URL,
+  ...intl,
   ...(DESK_SCALE !== 1
     ? { viewport: null, launchOptions: { args: [`--force-device-scale-factor=${DESK_SCALE}`, `--window-size=${DESK.width},${DESK.height}`] } }
     : { viewport: DESK }),

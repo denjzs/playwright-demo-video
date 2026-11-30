@@ -35,6 +35,7 @@ Put these in `.env.local` (read by the config, so no dotenv needed):
 | `DEMO_SCALE` | `1` | `2` records every device pixel (Chromium renders at 2x via `--force-device-scale-factor`, no viewport emulation). Use it for phone viewports |
 | `DEMO_DESKTOP_WIDTH` / `DEMO_DESKTOP_HEIGHT` | `1920` / `1080` | CSS size of the `desktop` project (`*.desktop.ts` specs), next to the env-sized `demos` project |
 | `DEMO_DESKTOP_SCALE` | `4/3` | Device pixels per CSS pixel for the `desktop` project: 1920x1080 CSS records 2560x1440, so 1.5x zooms stay sharp. `1` records 1920x1080 under viewport emulation. Render with `DEMO_OUT_WIDTH=2560` |
+| `DEMO_LOCALE` / `DEMO_TIMEZONE` | browser default (headless: `en-US`, the machine's zone) | e.g. `en-GB` / `Asia/Kuala_Lumpur`: pins how the app formats dates and times on screen, the same on every re-record |
 | `DEMO_OUT_WIDTH` | `1280` | Max MP4 width in `render-demo.sh`; it never upscales |
 | `DEMO_SLOWMO` | `3` | Slow-motion capture factor S. The run is recorded S times slower and `render-demo.sh` plays it back S times faster: Playwright's 25 fps recorder then gives 25*S real frames per output second. 3 gives 75 (written at 60). `1` turns it off (25 fps, frames repeat). The run takes S times longer; the test timeout scales with it |
 | `DEMO_FPS` | `60` | Output frame rate of `render-demo.sh` |
