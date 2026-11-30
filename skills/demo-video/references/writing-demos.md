@@ -42,6 +42,11 @@ These cost hours the first time.
 11. **Native `<select>` popups never show.** The OS draws them, not the page, so they are not in the screencast. Glide to the select, `tap()`, then `selectOption()`, and name the choice in the caption.
 12. **A collapsed sidebar group is "visible".** Its links stay in the DOM clipped to height 0: Playwright reports them visible, and a click waits forever. Check with `elementFromPoint` and open the group first.
 13. **A typo shouldn't cost two minutes.** Helpers resolve selectors with an 8 s timeout, so a wrong selector fails fast instead of eating the 120 s test timeout.
+14. **A finger left on a button rides along the next zoom.** After the tap that opens a sheet or modal, the cursor sits over it; zoom the sheet and the finger lands on one of its options, which reads as a second tap. Park it first with `glideToPoint` over empty page.
+15. **Too much zoom cuts wrapped or wide content.** A long reference that wraps, or a card wider than the screen at the chosen scale, loses its middle or right edge. Compute the scale from bounding boxes so the whole block fits the width, zoom the whole card (so the caption avoids it too), and assert afterwards that every element the caption talks about is inside the viewport.
+16. **Dates change between re-records.** Headless Chromium is `en-US` in the machine's zone. Pin `DEMO_LOCALE` / `DEMO_TIMEZONE` (`en-GB` gives 24 h, "30 Nov 2026, 11:49"; `en-MY` / `en-SG` give the same date with "am"). A date that stays US-style was formatted with the app's own language setting, not the browser locale: fix the app, not the demo. Assert the format in the spec.
+17. **A new tab is a second video.** Playwright records one file per page, so a PDF or link opened in a new tab is lost from the story. Render the file to an image (page 1 of a PDF) and show it in an overlay in the same page, as a fixed layer you can zoom.
+18. **Weak accessible names.** Real apps repeat names (every row checkbox "Select row", two "Search..." boxes) or leave icon buttons unnamed. Scope the locator to its row or region (`row.getByRole('button')`), pick `.first()`/`.last()` on purpose, and report the gap to the app's owners.
 
 ## A demo that edits real data must put it back
 
@@ -60,6 +65,24 @@ await assertRestored(read, before);    // fails the run if the data didn't come 
 ```
 
 Without this, every recording quietly erodes the project you record against.
+
+Undo in `test.afterEach`, so a failed run puts the data back too. Never click an action that breaks data another demo depends on (regenerate a token, delete a shared record).
+
+## Captions say only what is true
+
+Build caption facts from the run (the reference from the page, counts from the API, mail subjects from the mail log), and assert in the spec every state a caption claims. A green run then means the video is true.
+
+## Checking the render
+
+Per-frame difference proves real 60 fps motion better than looking: during a cursor glide or zoom, every frame should differ from the one before.
+
+```bash
+ffmpeg -hide_banner -ss <t> -t 2 -i demo-out/media/<name>.mp4 \
+  -vf "tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YMAX" -an -f null - 2>&1 \
+  | sed -nE 's/.*YMAX=([0-9]+).*/\1/p'
+```
+
+Static frames show 2-20, motion 30 and up. Expect 30 or more consecutive changed frames in a glide; a pattern of 2-3 changed then repeats means slow-motion capture was off or the render fps is wrong.
 
 ## One account, one project
 
